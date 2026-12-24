@@ -14,7 +14,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>jauge</string>
-    <key>CFBundleIdentifier</key><string>local.jauge</string>
+    <key>CFBundleIdentifier</key><string>io.github.azawoodyy.jauge</string>
     <key>CFBundleName</key><string>Jauge</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
