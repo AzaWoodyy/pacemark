@@ -1,5 +1,5 @@
 /// How a limit is going: the share of its window already gone, where it lands at the current pace,
-/// and the short French line that says so.
+/// and the short line that says so.
 namespace jauge
 
 pub const MINUTE: i64 = 60
@@ -59,35 +59,39 @@ pub fn pace(l: Limit, now: i64) -> Pace {
     Pace { used: l.used, elapsed: .Some(share), projected, dry_in: .Some(dry.to_i64()), tone: if projected > 125.0 { .Hot } else { .Warn } }
 }
 
-/// `49 min`, `12 h 33`, `3 j 12 h`.
-pub fn span(secs: i64) -> str {
+/// `49 min`, `12h 33m`, `3d 12h`; in French `49 min`, `12 h 33`, `3 j 12 h`.
+pub fn span(l: Lang, secs: i64) -> str {
     let s = std.num.max(secs, 0)
     if s < MINUTE { return "1 min" }
     if s < HOUR { return "${s / MINUTE} min" }
     if s < DAY {
         let m = s % HOUR / MINUTE
-        if m == 0 { return "${s / HOUR} h" }
-        return if m < 10 { "${s / HOUR} h 0$m" } else { "${s / HOUR} h $m" }
+        let mm = if m < 10 { "0$m" } else { "$m" }
+        if m == 0 { return l.say("${s / HOUR}h", "${s / HOUR} h") }
+        return l.say("${s / HOUR}h ${mm}m", "${s / HOUR} h $mm")
     }
     let h = s % DAY / HOUR
-    if h == 0 { "${s / DAY} j" } else { "${s / DAY} j $h h" }
+    if h == 0 { l.say("${s / DAY}d", "${s / DAY} j") } else { l.say("${s / DAY}d ${h}h", "${s / DAY} j $h h") }
 }
 
 /// What the pace means, in a few words.
-pub fn note(p: Pace) -> str {
-    if p.used >= 100.0 { return "Limite atteinte" }
-    if p.used <= 0.0 { return "Pas entamée" }
-    if p.dry_in is .Some(dry) { return "À sec dans ${span(dry)}" }
-    if p.elapsed is .None || p.projected == p.used { return "Vient de commencer" }
-    "Finira vers ${percent(p.projected)}"
+pub fn note(l: Lang, p: Pace) -> str {
+    if p.used >= 100.0 { return l.say("Limit reached", "Limite atteinte") }
+    if p.used <= 0.0 { return l.say("Not started", "Pas entamée") }
+    if p.dry_in is .Some(dry) { return l.say("Runs dry in ${span(l, dry)}", "À sec dans ${span(l, dry)}") }
+    if p.elapsed is .None || p.projected == p.used { return l.say("Just started", "Vient de commencer") }
+    l.say("Heading for ${percent(l, p.projected)}", "Finira vers ${percent(l, p.projected)}")
 }
 
 /// When the window starts again, or nothing when there is no date.
-pub fn reset_note(l: Limit, now: i64) -> str {
-    if l.resets_at <= now || l.used <= 0.0 { "" } else { "reset ${span(l.resets_at - now)}" }
+pub fn reset_note(lang: Lang, l: Limit, now: i64) -> str {
+    if l.resets_at <= now || l.used <= 0.0 { "" } else { "reset ${span(lang, l.resets_at - now)}" }
 }
 
-pub fn percent(x: f64) -> str { "${std.num.clamp(x + 0.5, 0.0, 999.0).to_i64()} %" }
+pub fn percent(l: Lang, x: f64) -> str {
+    let n = std.num.clamp(x + 0.5, 0.0, 999.0).to_i64()
+    l.say("$n%", "$n %")
+}
 
 /// The limit to watch first: the one heading highest at its reset.
 pub fn lead(limits: [Limit], now: i64) -> Option<Pace> {

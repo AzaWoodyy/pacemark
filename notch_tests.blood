@@ -7,7 +7,7 @@ priv fn one(move label: str, used: f64) -> Reading {
 }
 
 test "a provider shows once it gives limits and leaves when it signs out" {
-    let s = start()
+    let s = start(.Fr)
     assert shown(s) == 0
     settle(mut s.providers[0], one("Session", 10.0), 100)
     settle(mut s.providers[2], .Absent, 100)
@@ -17,8 +17,8 @@ test "a provider shows once it gives limits and leaves when it signs out" {
 }
 
 test "a failed read keeps the last good one and its age" {
-    let s = start()
-    settle(mut s.providers[1], one("Semaine", 26.0), 100)
+    let s = start(.Fr)
+    settle(mut s.providers[1], one("Week", 26.0), 100)
     settle(mut s.providers[1], .Failed, 400)
     assert shown(s) == 1
     assert s.providers[1].read_at == 100
@@ -26,7 +26,7 @@ test "a failed read keeps the last good one and its age" {
 }
 
 test "the panel hugs what it shows and fits its window" {
-    let s = start()
+    let s = start(.Fr)
     let empty = open_height(s)
     settle(mut s.providers[0], one("Session", 10.0), 100)
     let single = open_height(s)
@@ -49,7 +49,7 @@ test "the panel hugs what it shows and fits its window" {
 }
 
 test "closed shows no text, open shows each connected provider and never a missing one" {
-    let s = start()
+    let s = start(.Fr)
     s.now = 4000
     settle(mut s.providers[0], one("Fable", 12.0), 4000)
     settle(mut s.providers[2], .Absent, 4000)
@@ -64,7 +64,7 @@ test "closed shows no text, open shows each connected provider and never a missi
 }
 
 test "a reset asks before it is used, and its outcome outlives the reset itself" {
-    let s = start()
+    let s = start(.Fr)
     s.now = 4000
     s.open = true
     settle(mut s.providers[2], one("Session", 90.0), 4000)
@@ -100,7 +100,7 @@ test "a double click on the button does not answer its question" {
 }
 
 test "a missing reset settles the attempt that got no answer" {
-    let s = start()
+    let s = start(.Fr)
     let r = Reset { kind: .Full, left: 2, expires_at: 0, seen_at: 0 }
     let limits: Vec<Limit> = [Limit { label: "Session", used: 90.0, resets_at: 5000, window: 5 * HOUR }]
     s.providers[2].attempt = "key"
@@ -122,15 +122,15 @@ test "a missing reset settles the attempt that got no answer" {
 
 test "a reset line reads its kind, its count and its deadline" {
     let r = Reset { kind: .Full, left: 2, expires_at: 100_000, seen_at: 90_000 }
-    assert reset_title(r) == "2 resets complets"
-    assert reset_expiry(r, 90_000) == "Expire dans 2 h 46"
+    assert reset_title(.Fr, r) == "2 resets complets"
+    assert reset_expiry(.Fr, r, 90_000) == "Expire dans 2 h 46"
     let week = Reset { kind: .Week, left: 1, expires_at: 0, seen_at: 0 }
-    assert reset_title(week) == "1 reset semaine"
-    assert reset_expiry(week, 5) == "En réserve"
+    assert reset_title(.Fr, week) == "1 reset semaine"
+    assert reset_expiry(.Fr, week, 5) == "En réserve"
 }
 
 test "the footer gives the age of the limits, and of the resets once they are older" {
-    let s = start()
+    let s = start(.Fr)
     s.now = 100_000
     assert freshness(s) == ""
     let limits: Vec<Limit> = [Limit { label: "Session", used: 1.0, resets_at: 5000, window: 5 * HOUR }]
@@ -138,6 +138,17 @@ test "the footer gives the age of the limits, and of the resets once they are ol
     assert freshness(s) == "À jour"
     settle(mut s.providers[0], .Limits { limits: move limits, resets: [Reset { kind: .Full, left: 1, expires_at: 0, seen_at: 90_000 }] }, 100_000)
     assert freshness(s) == "À jour · resets il y a 2 h 46"
+}
+
+test "English reads the same panel" {
+    let s = start(.En)
+    s.now = 4000
+    s.open = true
+    let limits: Vec<Limit> = [Limit { label: "Week", used: 10.0, resets_at: 5000, window: 7 * DAY }]
+    settle(mut s.providers[2], .Limits { limits: move limits, resets: [Reset { kind: .Full, left: 2, expires_at: 4000 + 2 * HOUR, seen_at: 0 }] }, 4000)
+    let open = words(s)
+    for w in ["Week", "2 full resets", "Expires in 2h", "Use", "Up to date", "Quit"] { assert open.contains(w) }
+    for w in ["Semaine", "Quitter", "Expire dans"] { assert !open.contains(w) }
 }
 
 /// Every text on the first frame of `s`.

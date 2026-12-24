@@ -10,6 +10,10 @@ pub extern service Edge {
     fn y(h: f64) -> f64 = "jauge_edge_y"
     /// `1` when the system asks for less motion.
     fn still() -> i32 = "jauge_edge_still"
+    /// `1` when the Mac speaks French.
+    fn french() -> i32 = "jauge_edge_french"
+    /// Opens the app with the session (`1`) or no longer (`0`); `1` when macOS accepted.
+    fn at_login(on: i32) -> i32 = "jauge_edge_at_login"
     /// Pins the open panel to the edge; `1` once it holds.
     fn attach(w: f64, h: f64, rest_w: f64, rest_h: f64) -> i32 = "jauge_edge_attach"
     /// Follows the size of the unfolded body, so that leaving it closes it, and the height of the

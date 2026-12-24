@@ -1,0 +1,12 @@
+/// The two languages the notch speaks: French on a French Mac, English everywhere else.
+namespace jauge
+
+@derive(std.Eq, Copy)
+pub enum Lang { En, Fr }
+
+pub fn Lang.say(l: Lang, en: str, fr: str) -> str { if l == .Fr { fr.clone() } else { en.clone() } }
+
+/// A limit's label in `l`. Readings carry the English one, and model names stay as they are.
+pub fn Lang.label(l: Lang, label: str) -> str {
+    if l == .Fr { label.replace("Week", "Semaine").replace("week", "semaine") } else { label.clone() }
+}

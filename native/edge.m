@@ -5,6 +5,7 @@
 // watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
 // leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
 #import <AppKit/AppKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -96,6 +97,14 @@ double jauge_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
 double jauge_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
 
 // Whether the person asked the system for less motion.
+int32_t jauge_edge_french(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; }
+
+int32_t jauge_edge_at_login(int32_t on) {
+    SMAppService *app = SMAppService.mainAppService;
+    if (on) return app.status == SMAppServiceStatusEnabled || [app registerAndReturnError:nil];
+    return app.status != SMAppServiceStatusEnabled || [app unregisterAndReturnError:nil];
+}
+
 int32_t jauge_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // Takes charge of the app's panel once it exists. Returns 1 when done.

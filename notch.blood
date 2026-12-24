@@ -54,6 +54,7 @@ pub struct Provider {
 pub struct State {
     open: bool = false
     now: i64 = 0
+    lang: Lang = Lang.En
     providers: Vec<Provider> = []
     events_fd: i32 = -1
 }
@@ -228,11 +229,11 @@ priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32, w: f32, h: f32) {
             head(mut v, i, p, arrive(mut v, s.open, grown, line))
             line += 1
             for j in 0..p.limits.len() {
-                row(mut v, i * 100 + j, p.limits[j], s.now, arrive(mut v, s.open, grown, line))
+                row(mut v, i * 100 + j, p.limits[j], s.lang, s.now, arrive(mut v, s.open, grown, line))
                 line += 1
             }
             for j in 0..reset_lines(p) {
-                reset_row(mut v, i, j, p, s.now, arrive(mut v, s.open, grown, line))
+                reset_row(mut v, i, j, p, s.lang, s.now, arrive(mut v, s.open, grown, line))
                 line += 1
             }
         }
@@ -250,7 +251,7 @@ priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
     }
 }
 
-priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, now: i64, seen: f32) {
+priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f32) {
     let p = pace(l, now)
     let fade = v.style(ui.Style { opacity: seen })
     let name = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
@@ -260,30 +261,30 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, now: i64, seen: f32) {
     let reset = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.42), .Right)
     v.col_ix(i, ui.Box { h: .Fixed(ROW_H), style: fade }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(16.0), align: .Center }) { mut v =>
-            v.text_box("name", l.label, .Fill, .Hug, name)
-            v.text("value", percent(p.used), value)
+            v.text_box("name", lang.label(l.label), .Fill, .Hug, name)
+            v.text("value", percent(lang, p.used), value)
         }
         bar(mut v, p, seen)
         v.row("bottom", ui.Box { h: .Fixed(15.0), align: .Center }) { mut v =>
-            v.text_box("note", note(p), .Fill, .Hug, if p.tone == .Calm { calm } else { loud })
-            v.text("reset", reset_note(l, now), reset)
+            v.text_box("note", note(lang, p), .Fill, .Hug, if p.tone == .Calm { calm } else { loud })
+            v.text("reset", reset_note(lang, l, now), reset)
         }
     }
 }
 
 /// Resets in reserve, when they expire, and the way to use one. The question and its answer take
 /// the place of the line, so nothing moves.
-priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, now: i64, seen: f32) {
+priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, lang: Lang, now: i64, seen: f32) {
     let r = p.resets.get_cloned(j) ?? Reset { kind: .Full, left: 0, expires_at: 0, seen_at: 0 }
     // One question at a time, on the provider's first line.
     let step: Step = if j == 0 { p.step } else { .Idle }
     let soon = r.expires_at != 0 && r.expires_at - now < DAY
     let (first, second) = match step {
-        .Idle => (reset_title(r), reset_expiry(r, now))
-        .Asking => ("Utiliser 1 reset ?", "C'est définitif")
-        .Running => ("Reset en cours…", "")
-        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(r) }, "Confirme dans le Terminal")
-        .Told { outcome } => outcome_text(outcome)
+        .Idle => (reset_title(lang, r), reset_expiry(lang, r, now))
+        .Asking => (lang.say("Use 1 reset?", "Utiliser 1 reset ?"), lang.say("This is final", "C'est définitif"))
+        .Running => (lang.say("Resetting…", "Reset en cours…"), "")
+        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(lang, r) }, lang.say("Confirm in Terminal", "Confirme dans le Terminal"))
+        .Told { outcome } => outcome_text(lang, outcome)
     }
     let fade = v.style(ui.Style { opacity: seen })
     let title = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
@@ -295,12 +296,12 @@ priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, now: i64, se
         }
         match step {
             .Asking => {
-                // "Non" takes the place of the button just pressed.
-                pill(mut v, "confirm", "Oui", true, .ConfirmReset { i })
-                pill(mut v, "keep", "Non", false, .KeepReset { i })
+                // "No" takes the place of the button just pressed.
+                pill(mut v, "confirm", lang.say("Yes", "Oui"), true, .ConfirmReset { i })
+                pill(mut v, "keep", lang.say("No", "Non"), false, .KeepReset { i })
             }
-            .Idle => pill(mut v, "use", "Utiliser", false, .UseReset { i })
-            .Told { outcome } => if outcome == .Unsure { pill(mut v, "again", "Réessayer", false, .UseReset { i }) }
+            .Idle => pill(mut v, "use", lang.say("Use", "Utiliser"), false, .UseReset { i })
+            .Told { outcome } => if outcome == .Unsure { pill(mut v, "again", lang.say("Retry", "Réessayer"), false, .UseReset { i }) }
             _ => {}
         }
     }
@@ -318,23 +319,30 @@ priv fn pill(mut v: ui.View<Msg>, key: str, label: str, strong: bool, move msg: 
     v.button_styled(key, label, look, move msg)
 }
 
-/// `1 reset complet`, `2 resets semaine`.
-pub fn reset_title(r: Reset) -> str {
+/// `1 full reset`, `2 week resets`; in French `1 reset complet`, `2 resets semaine`.
+pub fn reset_title(lang: Lang, r: Reset) -> str {
     let many = if r.left > 1 { "s" } else { "" }
-    let what = match r.kind { .Session => "session", .Week => "semaine", .Fable => "Fable", .Full => "complet$many" }
-    "${r.left} reset$many $what"
+    let what = match r.kind {
+        .Session => "session"
+        .Week => lang.say("week", "semaine")
+        .Fable => "Fable"
+        .Full => lang.say("full", "complet$many")
+    }
+    lang.say("${r.left} $what reset$many", "${r.left} reset$many $what")
 }
 
-pub fn reset_expiry(r: Reset, now: i64) -> str {
-    if r.expires_at == 0 { "En réserve" } else { "Expire dans ${span(r.expires_at - now)}" }
+pub fn reset_expiry(lang: Lang, r: Reset, now: i64) -> str {
+    if r.expires_at == 0 { return lang.say("In reserve", "En réserve") }
+    let left = span(lang, r.expires_at - now)
+    lang.say("Expires in $left", "Expire dans $left")
 }
 
-priv fn outcome_text(o: Outcome) -> (str, str) {
+priv fn outcome_text(lang: Lang, o: Outcome) -> (str, str) {
     match o {
-        .Done => ("Limites remises à zéro", "")
-        .Nothing => ("Rien à remettre à zéro", "Ton reset est gardé")
-        .NoneLeft => ("Plus de reset disponible", "")
-        .Unsure => ("Pas de confirmation", "Réessaie sans risque")
+        .Done => (lang.say("Limits reset", "Limites remises à zéro"), "")
+        .Nothing => (lang.say("Nothing to reset", "Rien à remettre à zéro"), lang.say("Your reset is kept", "Ton reset est gardé"))
+        .NoneLeft => (lang.say("No reset left", "Plus de reset disponible"), "")
+        .Unsure => (lang.say("No confirmation", "Pas de confirmation"), lang.say("Safe to retry", "Réessaie sans risque"))
     }
 }
 
@@ -367,7 +375,7 @@ priv fn nothing(mut v: ui.View<Msg>, s: State, seen: f32) {
     let fade = v.style(ui.Style { opacity: seen })
     let t = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
     v.row("empty", ui.Box { h: .Fixed(EMPTY_H), align: .Center, style: fade }) { mut v =>
-        v.text("empty-text", if waiting { "Lecture des limites…" } else { "Aucun abonnement connecté" }, t)
+        v.text("empty-text", if waiting { s.lang.say("Reading limits…", "Lecture des limites…") } else { s.lang.say("No subscription connected", "Aucun abonnement connecté") }, t)
     }
 }
 
@@ -382,8 +390,11 @@ pub fn freshness(s: State) -> str {
         for r in p.resets { if r.seen_at != 0 && (seen == 0 || r.seen_at < seen) { seen = r.seen_at } }
     }
     if oldest == 0 { return "" }
-    let when = if s.now - oldest < MINUTE { "À jour" } else { "Il y a ${span(s.now - oldest)}" }
-    if seen != 0 && s.now - seen > HOUR { "$when · resets il y a ${span(s.now - seen)}" } else { when }
+    let age = span(s.lang, s.now - oldest)
+    let when = if s.now - oldest < MINUTE { s.lang.say("Up to date", "À jour") } else { s.lang.say("$age ago", "Il y a $age") }
+    if seen == 0 || s.now - seen <= HOUR { return when }
+    let lag = span(s.lang, s.now - seen)
+    s.lang.say("$when · resets $lag ago", "$when · resets il y a $lag")
 }
 
 priv fn foot(mut v: ui.View<Msg>, s: State, seen: f32) {
@@ -392,7 +403,7 @@ priv fn foot(mut v: ui.View<Msg>, s: State, seen: f32) {
     let quit = v.style(ui.Style { color: .Some(white(0.34)), hover_color: .Some(white(0.9)), font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true } })
     v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .End, style: fade }) { mut v =>
         v.text_box("when", freshness(s), .Fill, .Hug, dim)
-        v.text("quit", "Quitter", quit)
+        v.text("quit", s.lang.say("Quit", "Quitter"), quit)
         v.on_click(.Quit)
     }
 }

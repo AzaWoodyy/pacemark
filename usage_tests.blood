@@ -15,7 +15,7 @@ test "claude usage gives the session, the week and Fable" {
     let ls = limits_of(r)
     assert ls.len() == 3
     assert ls[0] == Limit { label: "Session", used: 6.0, resets_at: NOW + HOUR + 59 * MINUTE, window: 5 * HOUR }
-    assert ls[1] == Limit { label: "Semaine", used: 39.0, resets_at: NOW + 29 * HOUR + 39 * MINUTE, window: 7 * DAY }
+    assert ls[1] == Limit { label: "Week", used: 39.0, resets_at: NOW + 29 * HOUR + 39 * MINUTE, window: 7 * DAY }
     assert ls[2].label == "Fable"
     assert ls[2].used == 12.0
 }
@@ -63,8 +63,8 @@ test "antigravity shows Gemini and hides an unused Claude and GPT quota" {
         """))
     assert ls.len() == 3
     assert ls[0] == Limit { label: "Session", used: 0.0, resets_at: 0, window: 5 * HOUR }
-    assert ls[1] == Limit { label: "Semaine", used: 25.0, resets_at: 1_798_147_990, window: 7 * DAY }
-    assert ls[2].label == "Claude/GPT semaine"
+    assert ls[1] == Limit { label: "Week", used: 25.0, resets_at: 1_798_147_990, window: 7 * DAY }
+    assert ls[2].label == "Claude/GPT week"
 }
 
 test "antigravity without a login is absent" {
@@ -80,7 +80,7 @@ test "codex reads its two windows and treats a refused login as absent" {
         """))
     assert ls.len() == 2
     assert ls[0] == Limit { label: "Session", used: 12.0, resets_at: 1_798_160_000, window: 5 * HOUR }
-    assert ls[1].label == "Semaine"
+    assert ls[1].label == "Week"
     assert read_codex("""
         {"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: 401 Unauthorized"}}
         """) == .Absent

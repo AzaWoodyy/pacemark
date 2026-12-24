@@ -1,5 +1,5 @@
-/// The program: the notch by default, one provider's limits as JSON with `--fetch NAME`, or one Codex
-/// reset used with `--use-reset codex KEY`.
+/// The program: the notch by default, one provider's limits as JSON with `--fetch NAME`, one Codex
+/// reset used with `--use-reset codex KEY`, or `--at-login on|off`.
 namespace jauge
 
 priv const REFRESH_S: i64 = 300
@@ -146,8 +146,8 @@ pub fn upload_logos(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     }
 }
 
-pub fn start() -> State {
-    let s = State {}
+pub fn start(lang: Lang) -> State {
+    let s = State { lang }
     for service in SERVICES { s.providers.push(Provider { service }) }
     s
 }
@@ -156,7 +156,7 @@ priv fn run() needs { ui.WindowHost, Edge, std.sys.Clock, std.sys.Random } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
-    let s = start()
+    let s = start(if Edge.french() == 1 { .Fr } else { .En })
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
     s.events_fd = Edge.events()
     refresh(s, 0)
@@ -181,6 +181,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     if s.key() == name { std.sys.Stdio.write_out(std.json.encode(fetch(s)))? }
                 }
                 return 0
+            }
+            if flag == "--at-login" {
+                let on = std.sys.Env.arg(1) != .Some("off")
+                return if Edge.at_login(if on { 1 } else { 0 }) == 1 { 0 } else { 1 }
             }
             if flag == "--use-reset" {
                 // Only the notch asks for this, after the person confirmed.

@@ -1,19 +1,19 @@
 /// Development tool: plays the opening and the closing offscreen with sample limits and writes a PNG
-/// of each moment. `blood build jauge.shots.main -o shots && ./shots DIR`.
+/// of each moment. `blood build jauge.shots.main -o shots && ./shots DIR [fr]`.
 namespace jauge.shots
 
 /// Two connected providers, one of them running hot.
-pub fn sample(now: i64) -> jauge.State {
-    let s = jauge.start()
+pub fn sample(now: i64, lang: jauge.Lang) -> jauge.State {
+    let s = jauge.start(lang)
     s.now = now
     jauge.settle(mut s.providers[0], .Limits { limits: [
         jauge.Limit { label: "Session", used: 61.0, resets_at: now + 2 * jauge.HOUR + 24 * jauge.MINUTE, window: 5 * jauge.HOUR },
-        jauge.Limit { label: "Semaine", used: 39.0, resets_at: now + jauge.DAY + 7 * jauge.HOUR, window: 7 * jauge.DAY },
+        jauge.Limit { label: "Week", used: 39.0, resets_at: now + jauge.DAY + 7 * jauge.HOUR, window: 7 * jauge.DAY },
         jauge.Limit { label: "Fable", used: 12.0, resets_at: now + jauge.DAY + 7 * jauge.HOUR, window: 7 * jauge.DAY },
     ], resets: [jauge.Reset { kind: .Full, left: 1, expires_at: now + 8 * jauge.HOUR + 38 * jauge.MINUTE, seen_at: now }] }, now)
     jauge.settle(mut s.providers[1], .Limits { limits: [
         jauge.Limit { label: "Session", used: 0.0, resets_at: now + 4 * jauge.HOUR, window: 5 * jauge.HOUR },
-        jauge.Limit { label: "Semaine", used: 58.0, resets_at: now + 3 * jauge.DAY + 12 * jauge.HOUR, window: 7 * jauge.DAY },
+        jauge.Limit { label: "Week", used: 58.0, resets_at: now + 3 * jauge.DAY + 12 * jauge.HOUR, window: 7 * jauge.DAY },
     ] }, now - 2 * jauge.MINUTE)
     jauge.settle(mut s.providers[2], .Absent, now)
     s
@@ -30,7 +30,7 @@ pub fn main() -> u8 {
         let r = ui.app.Runner.open_headless<jauge.Win, jauge.Msg>()
         defer r.close()
         r.set_quit_policy(.Explicit)
-        let s = sample(1_798_154_460)
+        let s = sample(1_798_154_460, if std.sys.Env.arg(1) == .Some("fr") { .Fr } else { .En })
         let moments: [i64; 13] = [0, 40, 80, 120, 160, 220, 300, 420, 1200, 1240, 1300, 1380, 1700]
         let begun = std.sys.Clock.now()
         let at: u64 = 0

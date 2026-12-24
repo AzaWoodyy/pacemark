@@ -52,8 +52,8 @@ priv fn claude_line(line: str, now: i64, offset: i64) -> Option<Limit> {
         "Session"
     } else {
         match cut(name, "(") {
-            .Some((_, inner)) => if inner.starts_with("all") { "Semaine" } else { inner.replace(")", "").replace(" only", "") }
-            .None => "Semaine"
+            .Some((_, inner)) => if inner.starts_with("all") { "Week" } else { inner.replace(")", "").replace(" only", "") }
+            .None => "Week"
         }
     }
     .Some(Limit { label, used, resets_at, window: if session { 5 * HOUR } else { 7 * DAY } })
@@ -150,9 +150,9 @@ priv fn antigravity_limits(out: str, mut limits: Vec<Limit>) fails { std.json.Ba
             }
             let label = match (third_party, session) {
                 (false, true) => "Session"
-                (false, false) => "Semaine"
+                (false, false) => "Week"
                 (true, true) => "Claude/GPT session"
-                (true, false) => "Claude/GPT semaine"
+                (true, false) => "Claude/GPT week"
             }
             limits.push(Limit { label, used, resets_at, window: if session { 5 * HOUR } else { 7 * DAY } })
         }
@@ -214,7 +214,7 @@ priv fn codex_answer(line: str) -> Option<Reading> fails { std.json.Bad } {
         let minutes = match w.opt_field("windowDurationMins")? { .Some(m) => m.as_i64()?, .None => if key == "primary" { 300 } else { 10080 } }
         let resets_at = match w.opt_field("resetsAt")? { .Some(t) => t.as_i64()?, .None => 0 }
         let window = minutes * MINUTE
-        let label = if window <= 12 * HOUR { "Session" } else if window == 7 * DAY { "Semaine" } else { span(window) }
+        let label = if window <= 12 * HOUR { "Session" } else if window == 7 * DAY { "Week" } else { span(.En, window) }
         limits.push(Limit { label, used: w.field("usedPercent")?.as_f64()?, resets_at, window })
     }
     // Unreadable resets must not hide the limits.
