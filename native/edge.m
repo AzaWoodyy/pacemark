@@ -79,10 +79,12 @@ static void open_body(void) {
 // Whether nobody can see the notch: the display sleeps, or the session is locked or in the background.
 int32_t pacemark_edge_away(void) {
     if (CGDisplayIsAsleep(CGMainDisplayID())) return 1;
-    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
-    // The second key is not documented; without it, a locked session counts as seen.
-    return ![session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]
-        || [session[@"CGSSessionScreenIsLocked"] boolValue];
+    @autoreleasepool {
+        NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        // The second key is not documented; without it, a locked session counts as seen.
+        return ![session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]
+            || [session[@"CGSSessionScreenIsLocked"] boolValue];
+    }
 }
 
 // Opens the event pipe and returns the end to wait on, or -1.
@@ -156,6 +158,8 @@ int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     g_sensor.contentView = [EdgeSensor new];
     place();
     [g_sensor orderFrontRegardless];
+    // A tracking area only reports crossings: a pointer already resting on the notch enters nothing.
+    if (NSPointInRect(NSEvent.mouseLocation, g_sensor.frame)) open_body();
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                     object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) { (void)n; place(); }];
@@ -200,26 +204,34 @@ void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
 // Returns 1 when it started.
 int32_t pacemark_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
     if (slot >= EDGE_SLOTS || g_busy[slot]) return 0;
-    NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
-    NSTask *task = [NSTask new];
-    task.executableURL = NSBundle.mainBundle.executableURL;
-    task.arguments = [line componentsSeparatedByString:@" "];
-    task.standardInput = NSFileHandle.fileHandleWithNullDevice;
-    task.standardError = NSFileHandle.fileHandleWithNullDevice;
-    NSPipe *out = [NSPipe pipe];
-    task.standardOutput = out;
-    if (![task launchAndReturnError:nil]) return 0;
-    g_busy[slot] = true;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSData *data = [out.fileHandleForReading readDataToEndOfFile];
-        [task waitUntilExit];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            g_data[slot] = data;
-            g_busy[slot] = false;
-            post((uint8_t)(EDGE_DATA + slot));
+    // The app's loop has no autorelease pool of its own, and a finished `NSTask` can keep its pipe:
+    // without the pool and the close, each run would leave one descriptor open for good.
+    @autoreleasepool {
+        NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
+        NSTask *task = [NSTask new];
+        task.executableURL = NSBundle.mainBundle.executableURL;
+        task.arguments = [line componentsSeparatedByString:@" "];
+        task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        task.standardError = NSFileHandle.fileHandleWithNullDevice;
+        NSPipe *out = [NSPipe pipe];
+        task.standardOutput = out;
+        if (![task launchAndReturnError:nil]) return 0;
+        g_busy[slot] = true;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSData *data;
+            @autoreleasepool {
+                data = [out.fileHandleForReading readDataToEndOfFile];
+                [out.fileHandleForReading closeFile];
+                [task waitUntilExit];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                g_data[slot] = data;
+                g_busy[slot] = false;
+                post((uint8_t)(EDGE_DATA + slot));
+            });
         });
-    });
-    return 1;
+        return 1;
+    }
 }
 
 // Opens a file of the app's bundle the way the Finder would. Returns 1 when it could.
