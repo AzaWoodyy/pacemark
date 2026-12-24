@@ -16,6 +16,8 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
             origin: .Some(ui.app.Point.new(Edge.x(WIN_W.to_f64()).to_f32(), Edge.y(WIN_H.to_f64()).to_f32()))
         }
         motion: if Edge.still() == 1 { .Reduced } else { .Full }
+        // Room for the fullest panel without growing; the default, 256, costs about 1 MB more.
+        capacity: 128
     })
     if s.events_fd >= 0 { sh.fd(s.events_fd, .Edge) }
     sh.every("refresh", std.time.Duration { ns: REFRESH_S * 1_000_000_000 }, .Refresh)

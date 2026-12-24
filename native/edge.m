@@ -5,6 +5,7 @@
 // watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
 // leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -98,6 +99,11 @@ int32_t pacemark_edge_events(void) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:back];
     [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsUnlocked" object:nil
                                                                 queue:NSOperationQueue.mainQueue usingBlock:back];
+    // The window layer gives every app a main menu. This one never shows it, and AppKit would draw an
+    // icon for each of its items: 1.4 MB. This runs before the app launches.
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillFinishLaunchingNotification
+                                                    object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) { (void)n; NSApp.mainMenu = nil; }];
     return g_pipe[0];
 }
 
@@ -156,9 +162,35 @@ int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     return 1;
 }
 
+static CAMetalLayer *metal_layer(NSView *view) {
+    if ([view.layer isKindOfClass:CAMetalLayer.class]) return (CAMetalLayer *)view.layer;
+    for (NSView *v in view.subviews) {
+        CAMetalLayer *found = metal_layer(v);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// Drawing takes three buffers the size of the panel, and the layer keeps them for good. Once the
+// closed notch has been still for a while, this drops all but the one on screen: a size that changes
+// and comes back empties the layer's pool. The next frame makes new ones.
+static void trim_when_still(void) {
+    static uint64_t latest;
+    uint64_t mine = ++latest;
+    if (g_watch) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CAMetalLayer *layer = metal_layer(g_panel.contentView);
+        if (mine != latest || g_watch || !layer) return;
+        CGSize size = layer.drawableSize;
+        layer.drawableSize = CGSizeMake(size.width, size.height + 1);
+        layer.drawableSize = size;
+    });
+}
+
 // Follows what the notch shows: the unfolded body, for leaving it, and the closed notch the sensor covers.
 void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
     g_body = NSMakeSize(body_w, body_h);
+    trim_when_still();
     if (!g_sensor || g_rest.height == rest_h) return;
     g_rest.height = rest_h;
     [g_sensor setFrame:on_edge(g_rest) display:YES];
