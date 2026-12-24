@@ -241,3 +241,16 @@ test "closing keeps the question until it has faded, and the outcome of a runnin
     assert s.providers[0].step == .Idle
     assert s.providers[2].step == (.Told { outcome: .Done })
 }
+
+test "one of two resets expiring leaves the other, and calls for a reading" {
+    let limits: Vec<Limit> = [Limit { label: "Session", used: 90.0, resets_at: 5000, window: 5 * HOUR }]
+    let resets: Vec<Reset> = [Reset { kind: .Full, left: 2, expires_at: 5000, seen_at: 0 }]
+    let p = Provider { service: .Codex, limits: move limits, resets: move resets, step: .Asking, answered_at: 4900 }
+    drop_expired(mut p, 5000)
+    assert reset_count(p) == 1
+    assert p.step == .Asking
+    assert due(p, 5000)
+    // Once, not at every message.
+    drop_expired(mut p, 6000)
+    assert reset_count(p) == 1
+}

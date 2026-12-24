@@ -92,9 +92,18 @@ pub fn forget(mut s: State) {
 
 /// Takes away the resets that expired since the last reading, and a question about them. An attempt
 /// without an answer keeps them: it is settled by comparing counts.
+///
+/// A line stands for several resets and gives the first deadline only: the others stay, and the next
+/// reading, now due, tells theirs.
 pub fn drop_expired(mut p: Provider, now: i64) {
     if !p.attempt.is_empty() { return }
-    p.resets.retain() { r => r.expires_at == 0 || r.expires_at > now }
+    for i in 0..p.resets.len() {
+        if p.resets[i].expires_at == 0 || p.resets[i].expires_at > now { continue }
+        p.resets[i].left -= 1
+        p.resets[i].expires_at = 0
+        p.answered_at = 0
+    }
+    p.resets.retain() { r => r.left > 0 }
     if p.step == .Asking && p.resets.is_empty() { p.step = .Idle }
 }
 
