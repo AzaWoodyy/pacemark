@@ -18,7 +18,9 @@ of your AI subscriptions: how much is used, and whether the pace holds until the
 ## Install
 
 Needs an Apple silicon Mac on macOS 15 or later, and the tools of the providers you use, signed in:
-`claude`, `agy`, `codex`.
+`claude`, `agy`, `codex`. They are looked up in `~/.local/bin`, `/opt/homebrew/bin` and
+`/usr/local/bin`. One installed elsewhere (nvm, bun, volta) stays hidden until you link it:
+`ln -s "$(which claude)" ~/.local/bin/`.
 
 ```sh
 curl -fL https://github.com/AzaWoodyy/pacemark/releases/latest/download/Pacemark.zip -o /tmp/Pacemark.zip
@@ -30,7 +32,7 @@ open /Applications/Pacemark.app
 The app is not notarised: downloaded with a browser instead, macOS blocks it until you allow it in
 System Settings > Privacy & Security.
 
-To build it yourself, with Xcode and [Blood](https://github.com/anomalyco/blood) 0.0.22:
+To build it yourself, with the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.22:
 
 ```sh
 ./install.sh            # builds, copies to Applications, opens now and with each session
@@ -44,8 +46,8 @@ Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 - Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks every
   5 minutes, and when you open it.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
-  own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`. Without
-  Claude Desktop they are not shown; when they are old, the footer says so.
+  own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`; the others
+  are only looked at for their address. Without Claude Desktop they are not shown; when they are old, the footer says so.
 
 ## Using a reset
 
@@ -58,7 +60,7 @@ Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 ```sh
 blood check && blood test
 ./build.sh && open build/Pacemark.app
-blood build pacemark.shots.main -o shots && ./shots DIR   # the animation, frame by frame
+blood build pacemark.shots.main -o build/shots && build/shots DIR   # the animation, frame by frame
 ```
 
 ## Files

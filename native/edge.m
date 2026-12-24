@@ -96,15 +96,17 @@ int32_t pacemark_edge_next(void) {
 double pacemark_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
 double pacemark_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
 
-// Whether the person asked the system for less motion.
+// Whether French is the first language of the Mac.
 int32_t pacemark_edge_french(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; }
 
+// Adds the app to the login items, or takes it out. Returns 1 when that is how it stands.
 int32_t pacemark_edge_at_login(int32_t on) {
     SMAppService *app = SMAppService.mainAppService;
     if (on) return app.status == SMAppServiceStatusEnabled || [app registerAndReturnError:nil];
     return app.status != SMAppServiceStatusEnabled || [app unregisterAndReturnError:nil];
 }
 
+// Whether the person asked the system for less motion.
 int32_t pacemark_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // Takes charge of the app's panel once it exists. Returns 1 when done.
