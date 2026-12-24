@@ -9,7 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_DATA = 16, EDGE_SLOTS = 8 };
+enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_BACK = 3, EDGE_DATA = 16, EDGE_SLOTS = 8 };
 
 static int g_pipe[2] = { -1, -1 };
 static NSPanel *g_sensor;
@@ -75,6 +75,15 @@ static void open_body(void) {
     post(EDGE_ENTER);
 }
 
+// Whether nobody can see the notch: the display sleeps, or the session is locked or in the background.
+int32_t pacemark_edge_away(void) {
+    if (CGDisplayIsAsleep(CGMainDisplayID())) return 1;
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    // The second key is not documented; without it, a locked session counts as seen.
+    return ![session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]
+        || [session[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
 // Opens the event pipe and returns the end to wait on, or -1.
 int32_t pacemark_edge_events(void) {
     if (g_pipe[0] >= 0) return g_pipe[0];
@@ -83,6 +92,12 @@ int32_t pacemark_edge_events(void) {
         fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
         fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
     }
+    // Each may come while the session is still locked: the app asks `away` before it reads.
+    void (^back)(NSNotification *) = ^(NSNotification *n) { (void)n; post(EDGE_BACK); };
+    for (NSString *name in @[ NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification ])
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:back];
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsUnlocked" object:nil
+                                                                queue:NSOperationQueue.mainQueue usingBlock:back];
     return g_pipe[0];
 }
 

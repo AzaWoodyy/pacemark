@@ -2,7 +2,10 @@
 /// reset used with `--use-reset codex KEY`, or `--at-login on|off`.
 namespace pacemark
 
-priv const REFRESH_S: i64 = 300
+pub const REFRESH_S: i64 = 300
+/// The longest wait between two readings of numbers that do not move, and of a provider that is absent.
+priv const STEADY_S: i64 = 900
+priv const ABSENT_S: i64 = 3600
 /// Opening the notch reads again when the numbers are older than this.
 priv const FRESH_S: i64 = 60
 
@@ -29,6 +32,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
                 if event == EDGE_ENTER {
                     s.open = true
                     refresh(s, FRESH_S)
+                } else if event == EDGE_BACK {
+                    if Edge.away() == 0 { refresh(s, REFRESH_S) }
                 } else if event == EDGE_LEAVE {
                     s.open = false
                     for i in 0..s.providers.len() { if s.providers[i].step != .Running { s.providers[i].step = .Idle } }
@@ -42,7 +47,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
                 }
             }
         }
-        .Refresh => refresh(s, 0)
+        .Refresh => { if Edge.away() == 0 { refresh_due(s) } }
         .Minute => {}
         .UseReset { i } => {
             // Claude Code has its own dialog for this and no other way in: it asks there.
@@ -66,8 +71,20 @@ priv fn sensor_height(s: State) -> f64 { (rest_height(shown(s)) + 8.0).to_f64() 
 /// Asks again every provider whose last answer is at least `age` seconds old.
 pub fn refresh(s: State, age: i64) needs { Edge } {
     for i in 0..s.providers.len() {
-        if s.now - s.providers[i].answered_at >= age { let _ = Edge.run(i, "--fetch ${s.providers[i].service.key()}") }
+        if s.now - s.providers[i].answered_at >= age { let _ = Edge.run(i, fetch_args(s.providers[i])) }
     }
+}
+
+/// Asks again every provider whose turn has come. The timer is as coarse as the shortest wait, so a
+/// turn within half a tick counts.
+priv fn refresh_due(s: State) needs { Edge } {
+    for i in 0..s.providers.len() { if due(s.providers[i], s.now) { let _ = Edge.run(i, fetch_args(s.providers[i])) } }
+}
+
+pub fn due(p: Provider, now: i64) -> bool { now - p.answered_at >= p.every - REFRESH_S / 2 }
+
+priv fn fetch_args(p: Provider) -> str {
+    if p.mark.is_empty() { "--fetch ${p.service.key()}" } else { "--fetch ${p.service.key()} ${p.mark}" }
 }
 
 priv fn take(mut s: State, slot: u64) needs { Edge } {
@@ -86,7 +103,7 @@ priv fn take(mut s: State, slot: u64) needs { Edge } {
 priv fn read(mut p: Provider, i: u64) needs { Edge } {
     // Should nothing start, the next opening asks again.
     p.answered_at = 0
-    p.outdated = Edge.run(i, "--fetch ${p.service.key()}") == 0
+    p.outdated = Edge.run(i, fetch_args(p)) == 0
 }
 
 /// Uses one reset, once the person said yes. The key outlives an unclear answer.
@@ -111,10 +128,16 @@ priv fn told(mut s: State, i: u64) needs { Edge } {
 
 /// Applies an answer: limits replace the old ones, a signed-out provider disappears, and a failure
 /// keeps the last good reading on screen with its age.
+///
+/// Numbers that did not move are read half as often each time, up to a limit; a move or a failure
+/// brings the short wait back. An answer that came before its turn, on opening, proves no calm.
 pub fn settle(mut p: Provider, move r: Reading, now: i64) {
+    let slower = if due(p, now) { p.every * 2 } else { p.every }
     p.answered_at = now
     match move r {
-        .Limits { limits, resets } => {
+        .Limits { limits, resets, mark } => {
+            p.every = if same_use(p.limits, limits) { std.num.min(slower, STEADY_S) } else { REFRESH_S }
+            p.mark = move mark
             p.limits = move limits
             p.resets = move resets
             p.read_at = now
@@ -126,11 +149,18 @@ pub fn settle(mut p: Provider, move r: Reading, now: i64) {
             }
         }
         .Absent => {
+            p.every = if p.limits.is_empty() { std.num.min(slower, ABSENT_S) } else { REFRESH_S }
             p.limits = []
             p.resets = []
         }
-        .Failed => {}
+        .Failed => { p.every = REFRESH_S }
     }
+}
+
+priv fn same_use(a: [Limit], b: [Limit]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i].used != b[i].used { return false } }
+    true
 }
 
 priv fn mark(s: Service) -> str {
@@ -178,7 +208,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if flag == "--fetch" {
                 let name = std.sys.Env.arg(1) ?? ""
                 for s in SERVICES {
-                    if s.key() == name { std.sys.Stdio.write_out(std.json.encode(fetch(s)))? }
+                    if s.key() == name { std.sys.Stdio.write_out(std.json.encode(fetch(s, std.sys.Env.arg(2) ?? "")))? }
                 }
                 return 0
             }

@@ -158,3 +158,39 @@ priv fn words(s: State) -> str {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, t_draw)
     try { std.text.from_utf8_slice(w.slab.v.decl.bytes)? } catch { std.Malformed { .. } => "" }
 }
+
+test "numbers that do not move are read less and less often" {
+    let p = Provider { service: .Claude }
+    let waits: Vec<i64> = []
+    let now: i64 = 100_000
+    for used in [10.0f64, 10.0, 10.0, 10.0, 12.0, 12.0] {
+        settle(mut p, one("Session", used), now)
+        waits.push(p.every)
+        now += p.every
+    }
+    assert waits == [300, 600, 900, 900, 300, 600]
+    settle(mut p, .Failed, now)
+    assert p.every == 300
+}
+
+test "a reading before its turn proves no calm" {
+    let p = Provider { service: .Claude }
+    settle(mut p, one("Session", 10.0), 100_000)
+    settle(mut p, one("Session", 10.0), 100_061)
+    assert p.every == 300
+    assert !due(p, 100_061 + 100)
+    // The timer ticks a little before the last answer is a full wait old.
+    assert due(p, 100_061 + 298)
+}
+
+test "an absent provider is asked once an hour in the end" {
+    let p = Provider { service: .Codex }
+    let now: i64 = 100_000
+    for _ in 0..6 {
+        settle(mut p, .Absent, now)
+        now += p.every
+    }
+    assert p.every == 3600
+    settle(mut p, one("Session", 10.0), now)
+    assert p.every == 300
+}

@@ -4,7 +4,7 @@ namespace pacemark
 /// What one read of a provider gave.
 @derive(std.Json, std.Eq)
 pub enum Reading {
-    Limits { limits: Vec<Limit>, resets: Vec<Reset> = [] }
+    Limits { limits: Vec<Limit>, resets: Vec<Reset> = [], mark: str = "" }
     /// The tool is missing or signed out: the provider is not shown.
     Absent
     /// Anything else (network, format): the last good reading stays.

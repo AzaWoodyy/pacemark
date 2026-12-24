@@ -9,7 +9,7 @@ namespace pacemark
 pub enum Msg {
     /// The native side has events waiting.
     Edge
-    /// Time to read the limits again.
+    /// Time to see which limits to read again.
     Refresh
     /// Time to move the countdowns.
     Minute
@@ -49,6 +49,10 @@ pub struct Provider {
     /// When this provider last answered, and when it last gave limits; `0` before the first time.
     answered_at: i64 = 0
     read_at: i64 = 0
+    /// Seconds between two readings while the notch is closed; see `settle`.
+    every: i64 = REFRESH_S
+    /// Handed back to the next reading; see `desktop_resets`.
+    mark: str = ""
 }
 
 pub struct State {

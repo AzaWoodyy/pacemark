@@ -44,7 +44,8 @@ To build it yourself, with the Xcode Command Line Tools and [Blood](https://gith
 Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 
 - Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks every
-  5 minutes, and when you open it.
+  5 minutes, less often while the numbers do not move (15 minutes) or the provider is absent (1 hour),
+  not at all while the screen sleeps or is locked, and when you open it.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
   own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`; the others
   are only looked at for their address. Without Claude Desktop they are not shown; when they are old, the footer says so.

@@ -27,11 +27,14 @@ priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.E
     cmd.cwd = "/"
     cmd.timeout_ns = BUDGET_NS
     cmd.env = .Some(["HOME=$home", "PATH=${std.text.join(dirs, ":")}", "USER=${std.sys.Env.var("USER") ?? ""}",
-        "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}", "LANG=en_US.UTF-8", "AGY_CLI_DISABLE_AUTO_UPDATE=true"])
+        "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}", "LANG=en_US.UTF-8", "AGY_CLI_DISABLE_AUTO_UPDATE=true",
+        // Documented: no update check, telemetry or feature flags, which halves the wait for `/usage`.
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"])
     .Some(move cmd)
 }
 
-pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+/// `mark` is what the last reading gave, for a source that can start from there.
+pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let .Some(found) = tool(s, home) else { return .Absent }
     let cmd = found
@@ -45,7 +48,10 @@ pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sy
             let offset = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => return .Failed }
             let secs = now.ns / 1_000_000_000
             match read_claude(out, secs, offset) {
-                .Limits { limits, .. } => from_limits(limits.clone(), desktop_resets(home, secs))
+                .Limits { limits, .. } => {
+                    let look = desktop_resets(home, secs, mark)
+                    .Limits { limits: limits.clone(), resets: look.resets.clone(), mark: look.mark.clone() }
+                }
                 other => other.clone()
             }
         }
