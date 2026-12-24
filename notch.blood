@@ -180,7 +180,7 @@ pub fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
             let body = v.style(ui.Style { bg: .Some(BLACK), radii: .Some(ui.CornerRadii { tl: corner, bl: corner }), clip_children: true })
             v.stack("body", ui.Box { w: .Fixed(w), h: .Fixed(h), style: body }) { mut v =>
                 if grow_w < 0.6 { rest(mut v, s, 1.0 - ui.clamp01(grow_w * 3.0), h) }
-                if s.open || grow_w > 0.01 { panel(mut v, s, grow_w, w, h) }
+                if s.open || grow_w > 0.01 { panel(mut v, s, grow_w) }
             }
         }
     }
@@ -221,9 +221,8 @@ priv fn rest(mut v: ui.View<Msg>, s: State, alpha: f32, h: f32) {
 
 /// Open: every limit of every provider. Laid out at its final size from the start; the growing
 /// shape uncovers it.
-priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32, w: f32, h: f32) {
+priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32) {
     let full = open_height(s)
-    let _ = (w, h)
     v.col("panel", ui.Box { w: .Fixed(OPEN_W), h: .Fixed(full), pad: ui.Insets { left: PAD, right: PAD, top: PAD - 4.0, bottom: PAD } }) { mut v =>
         let line: u64 = 0
         let any = false
@@ -262,8 +261,8 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
     let fade = v.style(ui.Style { opacity: seen })
     let name = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
     let value = text_style(mut v, 12.0, ui.FACE_SEMIBOLD, white(0.96), .Right)
-    let calm = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.52), .Left)
-    let loud = text_style(mut v, 11.0, ui.FACE_MEDIUM, tone_ink(p.tone), .Left)
+    let (face, ink) = if p.tone == .Calm { (ui.FACE_REGULAR, white(0.52)) } else { (ui.FACE_MEDIUM, tone_ink(p.tone)) }
+    let under = text_style(mut v, 11.0, face, ink, .Left)
     let reset = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.42), .Right)
     v.col_ix(i, ui.Box { h: .Fixed(ROW_H), style: fade }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(16.0), align: .Center }) { mut v =>
@@ -272,7 +271,7 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
         }
         bar(mut v, p, seen)
         v.row("bottom", ui.Box { h: .Fixed(15.0), align: .Center }) { mut v =>
-            v.text_box("note", note(lang, p), .Fill, .Hug, if p.tone == .Calm { calm } else { loud })
+            v.text_box("note", note(lang, p), .Fill, .Hug, under)
             v.text("reset", reset_note(lang, l, now), reset)
         }
     }
