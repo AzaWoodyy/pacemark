@@ -76,7 +76,7 @@ static void open_body(void) {
 }
 
 // Opens the event pipe and returns the end to wait on, or -1.
-int32_t jauge_edge_events(void) {
+int32_t pacemark_edge_events(void) {
     if (g_pipe[0] >= 0) return g_pipe[0];
     if (pipe(g_pipe) != 0) return -1;
     for (int i = 0; i < 2; i++) {
@@ -87,28 +87,28 @@ int32_t jauge_edge_events(void) {
 }
 
 // The next event, or 0 when none is waiting.
-int32_t jauge_edge_next(void) {
+int32_t pacemark_edge_next(void) {
     uint8_t event = 0;
     return read(g_pipe[0], &event, 1) == 1 ? event : 0;
 }
 
 // Bottom-left corner of a `w` by `h` panel centred on the right edge.
-double jauge_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
-double jauge_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
+double pacemark_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
+double pacemark_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
 
 // Whether the person asked the system for less motion.
-int32_t jauge_edge_french(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; }
+int32_t pacemark_edge_french(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; }
 
-int32_t jauge_edge_at_login(int32_t on) {
+int32_t pacemark_edge_at_login(int32_t on) {
     SMAppService *app = SMAppService.mainAppService;
     if (on) return app.status == SMAppServiceStatusEnabled || [app registerAndReturnError:nil];
     return app.status != SMAppServiceStatusEnabled || [app unregisterAndReturnError:nil];
 }
 
-int32_t jauge_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+int32_t pacemark_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // Takes charge of the app's panel once it exists. Returns 1 when done.
-int32_t jauge_edge_attach(double w, double h, double rest_w, double rest_h) {
+int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     if (g_panel) return 1;
     for (NSWindow *win in NSApp.windows) {
         if ([win isKindOfClass:NSPanel.class] && win.visible) g_panel = win;
@@ -140,7 +140,7 @@ int32_t jauge_edge_attach(double w, double h, double rest_w, double rest_h) {
 }
 
 // Follows what the notch shows: the unfolded body, for leaving it, and the closed notch the sensor covers.
-void jauge_edge_fit(double body_w, double body_h, double rest_h) {
+void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
     g_body = NSMakeSize(body_w, body_h);
     if (!g_sensor || g_rest.height == rest_h) return;
     g_rest.height = rest_h;
@@ -149,7 +149,7 @@ void jauge_edge_fit(double body_w, double body_h, double rest_h) {
 
 // Runs this program in the background with the space-separated `args`; one run per slot at a time.
 // Returns 1 when it started.
-int32_t jauge_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
+int32_t pacemark_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
     if (slot >= EDGE_SLOTS || g_busy[slot]) return 0;
     NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
     NSTask *task = [NSTask new];
@@ -174,14 +174,14 @@ int32_t jauge_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
 }
 
 // Opens a file of the app's bundle the way the Finder would. Returns 1 when it could.
-int32_t jauge_edge_open(const uint8_t *name, size_t len) {
+int32_t pacemark_edge_open(const uint8_t *name, size_t len) {
     NSString *file = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
     NSURL *url = [NSBundle.mainBundle URLForResource:file withExtension:nil];
     return url && [NSWorkspace.sharedWorkspace openURL:url];
 }
 
 // Copies what the last run of `slot` printed into `into` and returns its length.
-uint64_t jauge_edge_take(uint64_t slot, uint8_t *into, size_t cap) {
+uint64_t pacemark_edge_take(uint64_t slot, uint8_t *into, size_t cap) {
     if (slot >= EDGE_SLOTS || !g_data[slot]) return 0;
     size_t n = MIN(g_data[slot].length, cap);
     memcpy(into, g_data[slot].bytes, n);

@@ -1,6 +1,6 @@
 /// Asks each provider's own command-line tool for its limits. No token is read here: the tools use
 /// their own login, and these calls cost no quota.
-namespace jauge
+namespace pacemark
 
 @derive(std.Eq, Copy)
 pub enum Service { Claude, Antigravity, Codex }
@@ -96,7 +96,7 @@ priv fn ask_codex(found: std.sys.Command, request: str) -> str needs { std.sys.P
     let child = std.sys.spawn_io(cmd, options)?
     defer child.abort()
     child.write_all("""
-        {"id":1,"method":"initialize","params":{"clientInfo":{"name":"jauge","title":"Jauge","version":"0.1.0"}}}
+        {"id":1,"method":"initialize","params":{"clientInfo":{"name":"pacemark","title":"Pacemark","version":"0.1.0"}}}
         {"method":"initialized"}
         {"id":2,$request}
 

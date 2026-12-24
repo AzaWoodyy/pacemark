@@ -1,13 +1,13 @@
 /// The program: the notch by default, one provider's limits as JSON with `--fetch NAME`, one Codex
 /// reset used with `--use-reset codex KEY`, or `--at-login on|off`.
-namespace jauge
+namespace pacemark
 
 priv const REFRESH_S: i64 = 300
 /// Opening the notch reads again when the numbers are older than this.
 priv const FRESH_S: i64 = 60
 
 pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
-    sh.window_with(.Notch, "Jauge", ui.app.WindowSpec {
+    sh.window_with(.Notch, "Pacemark", ui.app.WindowSpec {
         kind: .OverlayHud {
             size: ui.app.Size.new(WIN_W, WIN_H)
             origin: .Some(ui.app.Point.new(Edge.x(WIN_W.to_f64()).to_f32(), Edge.y(WIN_H.to_f64()).to_f32()))

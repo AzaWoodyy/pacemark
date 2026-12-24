@@ -1,6 +1,6 @@
 /// How a limit is going: the share of its window already gone, where it lands at the current pace,
 /// and the short line that says so.
-namespace jauge
+namespace pacemark
 
 pub const MINUTE: i64 = 60
 pub const HOUR: i64 = 3600

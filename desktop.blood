@@ -4,7 +4,7 @@
 /// keeps the answer behind its own Settings > Usage page in its HTTP cache, so this reads that one
 /// entry, after CodeNotch's `ClaudeDesktopUsageCache` (MIT). Every other file is judged on its URL
 /// alone; no cookie, token or page is read.
-namespace jauge
+namespace pacemark
 
 /// What a reset refills.
 @derive(std.Json, std.Eq, Copy)

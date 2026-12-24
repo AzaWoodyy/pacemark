@@ -1,4 +1,4 @@
-namespace jauge
+namespace pacemark
 
 priv fn t_draw(s: State, mut v: ui.View<Msg>) { draw(.Notch, s, mut v) }
 

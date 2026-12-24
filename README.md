@@ -1,4 +1,6 @@
-# Jauge
+<img src="assets/icon.svg" width="96" alt="">
+
+# Pacemark
 
 A small black notch on the right edge of the Mac's screen. Hover it and it unfolds into the limits
 of your AI subscriptions: how much is used, and whether the pace holds until the reset.
@@ -15,19 +17,31 @@ of your AI subscriptions: how much is used, and whether the pace holds until the
 
 ## Install
 
-Needs an Apple silicon Mac on macOS 15 or later, Xcode, [Blood](https://github.com/anomalyco/blood)
-0.0.22, and the tools of the providers you use, signed in: `claude`, `agy`, `codex`.
+Needs an Apple silicon Mac on macOS 15 or later, and the tools of the providers you use, signed in:
+`claude`, `agy`, `codex`.
+
+```sh
+curl -fL https://github.com/AzaWoodyy/pacemark/releases/latest/download/Pacemark.zip -o /tmp/Pacemark.zip
+ditto -xk /tmp/Pacemark.zip /Applications
+/Applications/Pacemark.app/Contents/MacOS/pacemark --at-login on   # optional: opens with each session
+open /Applications/Pacemark.app
+```
+
+The app is not notarised: downloaded with a browser instead, macOS blocks it until you allow it in
+System Settings > Privacy & Security.
+
+To build it yourself, with Xcode and [Blood](https://github.com/anomalyco/blood) 0.0.22:
 
 ```sh
 ./install.sh            # builds, copies to Applications, opens now and with each session
-./install.sh --remove   # undoes it
+./install.sh --remove   # removes it, however it was installed
 ```
 
 ## Privacy
 
-Jauge sends nothing anywhere by itself, reads no token, and spends no quota.
+Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 
-- Limits come from each provider's own command-line tool, which uses its own login. Jauge asks every
+- Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks every
   5 minutes, and when you open it.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
   own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`. Without
@@ -35,16 +49,16 @@ Jauge sends nothing anywhere by itself, reads no token, and spends no quota.
 
 ## Using a reset
 
-- **Codex**: Jauge asks "Yes / No", then has `codex` use one. A retry never uses a second one.
-- **Claude**: the only official way is the `/limit-reset` dialog of Claude Code. Jauge opens it in the
+- **Codex**: Pacemark asks "Yes / No", then has `codex` use one. A retry never uses a second one.
+- **Claude**: the only official way is the `/limit-reset` dialog of Claude Code. Pacemark opens it in the
   Terminal, and it asks there.
 
 ## Develop
 
 ```sh
 blood check && blood test
-./build.sh && open build/Jauge.app
-blood build jauge.shots.main -o shots && ./shots DIR   # the animation, frame by frame
+./build.sh && open build/Pacemark.app
+blood build pacemark.shots.main -o shots && ./shots DIR   # the animation, frame by frame
 ```
 
 ## Files
@@ -53,7 +67,7 @@ blood build jauge.shots.main -o shots && ./shots DIR   # the animation, frame by
 |---|---|
 | `pace.blood` | Pace of a limit and its wording |
 | `usage.blood` | Reads what each tool prints |
-| `fetch.blood` | Runs the tools (`jauge --fetch claude`) |
+| `fetch.blood` | Runs the tools (`pacemark --fetch claude`) |
 | `desktop.blood` | Claude's unused resets, from Claude Desktop's cache |
 | `limit-reset.command` | Opens Claude Code's reset dialog |
 | `lang.blood` | English and French |

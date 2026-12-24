@@ -1,4 +1,4 @@
-namespace jauge
+namespace pacemark
 
 priv fn five_hours(used: f64, gone: i64) -> Limit {
     Limit { label: "Session", used, resets_at: 1_000_000 + 5 * HOUR - gone, window: 5 * HOUR }

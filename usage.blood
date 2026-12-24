@@ -1,5 +1,5 @@
 /// Turns what each command-line tool prints into limits. Pure: `fetch.blood` runs the tools.
-namespace jauge
+namespace pacemark
 
 /// What one read of a provider gave.
 @derive(std.Json, std.Eq)

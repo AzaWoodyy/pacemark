@@ -1,7 +1,7 @@
 /// The notch: one black shape welded to the right edge of the screen. Closed, it holds a tiny gauge
 /// per provider; open, the same shape has grown into the full panel. Two springs drive its outline
 /// and everything else follows from them, so any reversal midway stays smooth.
-namespace jauge
+namespace pacemark
 
 @derive(Eq, Copy) pub enum Win { Notch }
 

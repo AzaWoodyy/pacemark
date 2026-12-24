@@ -1,5 +1,5 @@
 /// The two languages the notch speaks: French on a French Mac, English everywhere else.
-namespace jauge
+namespace pacemark
 
 @derive(std.Eq, Copy)
 pub enum Lang { En, Fr }
