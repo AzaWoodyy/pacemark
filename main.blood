@@ -6,6 +6,8 @@ pub const REFRESH_S: i64 = 300
 /// The longest wait between two readings of numbers that do not move, and of a provider that is absent.
 priv const STEADY_S: i64 = 900
 priv const ABSENT_S: i64 = 3600
+/// Longer than the lines take to fade when the notch closes.
+priv const FADE_NS: i64 = 400_000_000
 /// Opening the notch reads again when the numbers are older than this.
 priv const FRESH_S: i64 = 60
 
@@ -22,6 +24,12 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
     if s.events_fd >= 0 { sh.fd(s.events_fd, .Edge) }
     sh.every("refresh", std.time.Duration { ns: REFRESH_S * 1_000_000_000 }, .Refresh)
     if s.open { sh.every("minute", std.time.Duration { ns: 20_000_000_000 }, .Minute) }
+    if !s.open && leaving(s) { sh.every("faded", std.time.Duration { ns: FADE_NS }, .Faded) }
+}
+
+priv fn leaving(s: State) -> bool {
+    for p in s.providers { if p.leaving { return true } }
+    false
 }
 
 pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sys.Clock, std.sys.Random } {
@@ -34,12 +42,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
                 if event == 0 { break }
                 if event == EDGE_ENTER {
                     s.open = true
+                    for i in 0..s.providers.len() { s.providers[i].leaving = false }
                     refresh(s, FRESH_S)
                 } else if event == EDGE_BACK {
                     if Edge.away() == 0 { refresh(s, REFRESH_S) }
                 } else if event == EDGE_LEAVE {
-                    s.open = false
-                    for i in 0..s.providers.len() { if s.providers[i].step != .Running { s.providers[i].step = .Idle } }
+                    leave(mut s)
                 } else if event >= EDGE_DATA {
                     let slot = (event - EDGE_DATA).to_u64()
                     if slot < s.providers.len() {
@@ -52,6 +60,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
         }
         .Refresh => { if Edge.away() == 0 { refresh_due(s) } }
         .Minute => {}
+        .Faded => forget(mut s)
         .UseReset { i } => {
             // Claude Code has its own dialog for this and no other way in: it asks there.
             if s.providers[i].service == .Claude {
@@ -62,10 +71,23 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
             }
         }
         .KeepReset { i } => { if answerable(s.providers[i], std.sys.Clock.now()) { s.providers[i].step = .Idle } }
-        .ConfirmReset { i } => { if answerable(s.providers[i], std.sys.Clock.now()) { confirm(mut s.providers[i], i) } }
+        .ConfirmReset { i } => { if s.open && answerable(s.providers[i], std.sys.Clock.now()) { confirm(mut s.providers[i], i) } }
         .Quit => c.quit()
     }
     Edge.fit(OPEN_W.to_f64(), open_height(s).to_f64(), sensor_height(s))
+}
+
+/// Closes the notch. A reset being used goes on, and its outcome waits for the next opening.
+pub fn leave(mut s: State) {
+    s.open = false
+    for i in 0..s.providers.len() { s.providers[i].leaving = s.providers[i].step != .Running && s.providers[i].step != .Idle }
+}
+
+pub fn forget(mut s: State) {
+    for i in 0..s.providers.len() {
+        if s.providers[i].leaving { s.providers[i].step = .Idle }
+        s.providers[i].leaving = false
+    }
 }
 
 /// Takes away the resets that expired since the last reading, and a question about them. An attempt

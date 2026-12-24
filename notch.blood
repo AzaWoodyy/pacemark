@@ -13,6 +13,8 @@ pub enum Msg {
     Refresh
     /// Time to move the countdowns.
     Minute
+    /// The panel has faded out: what was asked or told in it can go.
+    Faded
     /// The button beside the resets of provider `i`.
     UseReset { i: u64 }
     /// The answer to the question that button asks.
@@ -37,6 +39,8 @@ pub struct Provider {
     limits: Vec<Limit> = []
     resets: Vec<Reset> = []
     step: Step = Step.Idle
+    /// The notch is closing on that step, which goes once nobody can see it change.
+    leaving: bool = false
     /// Names the reset being used until its outcome is known, so that a retry cannot use another.
     attempt: str = ""
     /// How many resets there were when that attempt began.
@@ -247,7 +251,13 @@ priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32) {
     }
 }
 
+/// The room of a line that has not arrived yet, or has gone: nothing of it would show.
+priv fn hold(mut v: ui.View<Msg>, i: u64, h: f32) {
+    v.col_ix(i, ui.Box { h: .Fixed(h) }) { mut _v => }
+}
+
 priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, 1000 + i, HEAD_H) }
     let fade = v.style(ui.Style { opacity: seen })
     let title = text_style(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.96), .Left)
     v.row_ix(1000 + i, ui.Box { h: .Fixed(HEAD_H), gap: 7.0, align: .Center, style: fade }) { mut v =>
@@ -257,6 +267,7 @@ priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
 }
 
 priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, i, ROW_H) }
     let p = pace(l, now)
     let fade = v.style(ui.Style { opacity: seen })
     let name = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
@@ -280,6 +291,7 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
 /// Resets in reserve, when they expire, and the way to use one. The question and its answer take
 /// the place of the line, so nothing moves.
 priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, lang: Lang, now: i64, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, 2000 + i * 100 + j, RESET_H) }
     let r = p.resets.get_cloned(j) ?? Reset { kind: .Full, left: 0, expires_at: 0, seen_at: 0 }
     // One question at a time, on the provider's first line.
     let step: Step = if j == 0 { p.step } else { .Idle }
@@ -407,6 +419,7 @@ pub fn freshness(s: State) -> str {
 }
 
 priv fn foot(mut v: ui.View<Msg>, s: State, seen: f32) {
+    if seen <= 0.0 { return v.rect("foot", ui.Box { h: .Fixed(FOOT_H) }) }
     let fade = v.style(ui.Style { opacity: seen })
     let dim = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.34), .Left)
     let quit = v.style(ui.Style { color: .Some(white(0.34)), hover_color: .Some(white(0.9)), font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true } })

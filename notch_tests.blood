@@ -226,3 +226,18 @@ test "a clock set back does not stop the readings" {
     assert !due(p, 100_010)
     assert due(p, 50_000)
 }
+
+test "closing keeps the question until it has faded, and the outcome of a running reset until it is read" {
+    let s = start(.En)
+    s.open = true
+    s.providers[0].step = .Asking
+    s.providers[2].step = .Running
+    leave(mut s)
+    assert !s.open
+    assert s.providers[0].step == .Asking
+    // The answer of the other one comes while the first fades.
+    s.providers[2].step = .Told { outcome: .Done }
+    forget(mut s)
+    assert s.providers[0].step == .Idle
+    assert s.providers[2].step == (.Told { outcome: .Done })
+}
