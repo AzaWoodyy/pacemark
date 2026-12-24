@@ -95,6 +95,7 @@ priv fn is_reset_answer(head: [u8], account: str) -> bool {
 }
 
 priv fn entry_body(entry: [u8]) -> Option<str> {
+    if entry.len <= HEADER { return .None }
     let start = HEADER + std.bytes.load_u32_le(entry, 12).to_u64()
     if start >= entry.len { return .None }
     let rest = entry[start..entry.len]
@@ -102,7 +103,9 @@ priv fn entry_body(entry: [u8]) -> Option<str> {
         // The headers follow the compressed frame, which has to be cut out first.
         let (_, n) = std.compress.zstd.scan_frame(rest)?
         let raw = std.compress.zstd.decompress(rest[0..n], MAX_ENTRY)?
-        .Some(std.text.from_utf8(raw)?)
+        let body = std.text.from_utf8(raw)?
+        // An error page kept under the same address must not hide an older answer.
+        if body.trim().starts_with("{") { .Some(body) } else { .None }
     } catch { _ => .None }
 }
 

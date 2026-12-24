@@ -16,6 +16,8 @@ pub fn Service.title(s: Service) -> str {
 }
 
 priv const BUDGET_NS: u64 = 30_000_000_000
+/// More than `codex` ever prints before its answer.
+priv const MAX_OUTPUT: u64 = 1_048_576
 
 /// The provider's own tool, ready for its arguments; nothing when it is not installed.
 priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
@@ -50,7 +52,15 @@ pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std
             match read_claude(out, secs, offset) {
                 .Limits { limits, .. } => {
                     let look = desktop_resets(home, secs, mark)
-                    .Limits { limits: limits.clone(), resets: look.resets.clone(), mark: look.mark.clone() }
+                    let dated = limits.clone()
+                    // A reset on the other side of a clock change was read with today's offset.
+                    for i in 0..dated.len() {
+                        let at = dated[i].resets_at
+                        if at == 0 { continue }
+                        let there = try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: at * 1_000_000_000 })? } catch { std.sys.IoError { .. } => offset }
+                        dated[i].resets_at = at + offset - there
+                    }
+                    .Limits { limits: move dated, resets: look.resets.clone(), mark: look.mark.clone() }
                 }
                 other => other.clone()
             }
@@ -109,7 +119,7 @@ priv fn ask_codex(found: std.sys.Command, request: str) -> str needs { std.sys.P
         """)?
     let seen = std.bytes.Bytes.new()
     let deadline = std.sys.Clock.now() + BUDGET_NS
-    while std.sys.Clock.now() < deadline {
+    while std.sys.Clock.now() < deadline && seen.len() < MAX_OUTPUT {
         if child.read_stdout_within(mut seen, deadline - std.sys.Clock.now())? == 0 { break }
         let text = try { seen.to_str()? } catch { std.Malformed { .. } => continue }
         if text.contains("\"id\":2") && text.ends_with("\n") { return text }

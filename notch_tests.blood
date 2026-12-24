@@ -194,3 +194,35 @@ test "an absent provider is asked once an hour in the end" {
     settle(mut p, one("Session", 10.0), now)
     assert p.every == 300
 }
+
+test "an expired reset leaves without waiting for the next reading, and its question with it" {
+    let limits: Vec<Limit> = [Limit { label: "Session", used: 90.0, resets_at: 5000, window: 5 * HOUR }]
+    let resets: Vec<Reset> = [Reset { kind: .Full, left: 1, expires_at: 5000, seen_at: 0 }]
+    let p = Provider { service: .Codex, limits: move limits, resets: move resets, step: .Asking }
+    drop_expired(mut p, 4999)
+    assert p.resets.len() == 1
+    assert p.step == .Asking
+    let trying = p.clone()
+    trying.attempt = "key"
+    drop_expired(mut p, 5000)
+    assert p.resets.is_empty()
+    assert p.step == .Idle
+    drop_expired(mut trying, 5000)
+    assert trying.resets.len() == 1
+}
+
+test "a failure is not a missing subscription" {
+    let s = start(.En)
+    s.open = true
+    for i in 0..3 { settle(mut s.providers[i], .Failed, 100) }
+    assert words(s).contains("Could not read the limits")
+    for i in 0..3 { settle(mut s.providers[i], .Absent, 200) }
+    assert words(s).contains("No subscription connected")
+}
+
+test "a clock set back does not stop the readings" {
+    let p = Provider { service: .Claude }
+    settle(mut p, one("Session", 10.0), 100_000)
+    assert !due(p, 100_010)
+    assert due(p, 50_000)
+}

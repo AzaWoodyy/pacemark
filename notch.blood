@@ -49,6 +49,8 @@ pub struct Provider {
     /// When this provider last answered, and when it last gave limits; `0` before the first time.
     answered_at: i64 = 0
     read_at: i64 = 0
+    /// The last reading failed: a missing limit does not mean a missing subscription.
+    failed: bool = false
     /// Seconds between two readings while the notch is closed; see `settle`.
     every: i64 = REFRESH_S
     /// Handed back to the next reading; see `desktop_resets`.
@@ -375,11 +377,15 @@ priv fn bar(mut v: ui.View<Msg>, p: Pace, seen: f32) {
 
 priv fn nothing(mut v: ui.View<Msg>, s: State, seen: f32) {
     let waiting = false
-    for p in s.providers { if p.answered_at == 0 { waiting = true } }
+    let failed = false
+    for p in s.providers {
+        if p.answered_at == 0 { waiting = true }
+        if p.failed { failed = true }
+    }
     let fade = v.style(ui.Style { opacity: seen })
     let t = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
     v.row("empty", ui.Box { h: .Fixed(EMPTY_H), align: .Center, style: fade }) { mut v =>
-        v.text("empty-text", if waiting { s.lang.say("Reading limits…", "Lecture des limites…") } else { s.lang.say("No subscription connected", "Aucun abonnement connecté") }, t)
+        v.text("empty-text", if waiting { s.lang.say("Reading limits…", "Lecture des limites…") } else if failed { s.lang.say("Could not read the limits", "Lecture impossible") } else { s.lang.say("No subscription connected", "Aucun abonnement connecté") }, t)
     }
 }
 

@@ -11,7 +11,13 @@ pub enum Reading {
     Failed
 }
 
+/// Every reading goes through here, so that no number a tool prints can upset the pace.
 pub fn from_limits(move limits: Vec<Limit>, move resets: Vec<Reset> = []) -> Reading {
+    for i in 0..limits.len() {
+        let used = limits[i].used
+        limits[i].used = if std.f64.is_finite(used) { std.num.clamp(used, 0.0, 100.0) } else { 0.0 }
+        limits[i].resets_at = std.num.max(limits[i].resets_at, 0)
+    }
     if limits.is_empty() { .Failed } else { .Limits { limits: move limits, resets: move resets } }
 }
 
@@ -73,8 +79,9 @@ pub fn claude_date(s: str, now: i64, offset: i64) -> Option<i64> {
         .Some((day_text, clock_text)) => {
             let .Some(clock) = clock_time(clock_text) else { return .None }
             let .Some((month_name, day)) = cut(day_text, " ") else { return .None }
-            if month_name.len() < 3 { return .None }
-            let m = try { MONTHS.find(month_name[0..3])? / 3 + 1 } catch { NotFound => return .None }
+            let m: u64 = 0
+            for i in 0..12u64 { if month_name.starts_with(MONTHS[i * 3..i * 3 + 3]) { m = i + 1 } }
+            if m == 0 { return .None }
             let d = try { std.num.parse_u64(day)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
             let year = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000_000 }, offset).date.year
             // The year is the one that puts the reset nearest to now.
@@ -213,7 +220,7 @@ priv fn codex_answer(line: str) -> Option<Reading> fails { std.json.Bad } {
         let .Some(w) = snapshot.opt_field(key)? else { continue }
         let minutes = match w.opt_field("windowDurationMins")? { .Some(m) => m.as_i64()?, .None => if key == "primary" { 300 } else { 10080 } }
         let resets_at = match w.opt_field("resetsAt")? { .Some(t) => t.as_i64()?, .None => 0 }
-        let window = minutes * MINUTE
+        let window = std.num.clamp(minutes, 0, 366 * 24 * 60) * MINUTE
         let label = if window <= 12 * HOUR { "Session" } else if window == 7 * DAY { "Week" } else { span(.En, window) }
         limits.push(Limit { label, used: w.field("usedPercent")?.as_f64()?, resets_at, window })
     }

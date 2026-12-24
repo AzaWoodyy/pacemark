@@ -26,6 +26,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
 
 pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sys.Clock, std.sys.Random } {
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
+    for i in 0..s.providers.len() { drop_expired(mut s.providers[i], s.now) }
     match msg {
         .Edge => {
             loop {
@@ -67,13 +68,22 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
     Edge.fit(OPEN_W.to_f64(), open_height(s).to_f64(), sensor_height(s))
 }
 
+/// Takes away the resets that expired since the last reading, and a question about them. An attempt
+/// without an answer keeps them: it is settled by comparing counts.
+pub fn drop_expired(mut p: Provider, now: i64) {
+    if !p.attempt.is_empty() { return }
+    p.resets.retain() { r => r.expires_at == 0 || r.expires_at > now }
+    if p.step == .Asking && p.resets.is_empty() { p.step = .Idle }
+}
+
 /// The closed notch and the start of its curves.
 priv fn sensor_height(s: State) -> f64 { (rest_height(shown(s)) + 8.0).to_f64() }
 
 /// Asks again every provider whose last answer is at least `age` seconds old.
 pub fn refresh(s: State, age: i64) needs { Edge } {
     for i in 0..s.providers.len() {
-        if s.now - s.providers[i].answered_at >= age { let _ = Edge.run(i, fetch_args(s.providers[i])) }
+        // A clock set back must not stop the readings.
+        if s.now < s.providers[i].answered_at || s.now - s.providers[i].answered_at >= age { let _ = Edge.run(i, fetch_args(s.providers[i])) }
     }
 }
 
@@ -83,7 +93,7 @@ priv fn refresh_due(s: State) needs { Edge } {
     for i in 0..s.providers.len() { if due(s.providers[i], s.now) { let _ = Edge.run(i, fetch_args(s.providers[i])) } }
 }
 
-pub fn due(p: Provider, now: i64) -> bool { now - p.answered_at >= p.every - REFRESH_S / 2 }
+pub fn due(p: Provider, now: i64) -> bool { now < p.answered_at || now - p.answered_at >= p.every - REFRESH_S / 2 }
 
 priv fn fetch_args(p: Provider) -> str {
     if p.mark.is_empty() { "--fetch ${p.service.key()}" } else { "--fetch ${p.service.key()} ${p.mark}" }
@@ -136,6 +146,7 @@ priv fn told(mut s: State, i: u64) needs { Edge } {
 pub fn settle(mut p: Provider, move r: Reading, now: i64) {
     let slower = if due(p, now) { p.every * 2 } else { p.every }
     p.answered_at = now
+    p.failed = r == .Failed
     match move r {
         .Limits { limits, resets, mark } => {
             p.every = if same_use(p.limits, limits) { std.num.min(slower, STEADY_S) } else { REFRESH_S }
