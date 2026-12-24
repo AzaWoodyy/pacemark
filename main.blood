@@ -1,0 +1,196 @@
+/// The program: the notch by default, one provider's limits as JSON with `--fetch NAME`, or one Codex
+/// reset used with `--use-reset codex KEY`.
+namespace jauge
+
+priv const REFRESH_S: i64 = 300
+/// Opening the notch reads again when the numbers are older than this.
+priv const FRESH_S: i64 = 60
+
+pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
+    sh.window_with(.Notch, "Jauge", ui.app.WindowSpec {
+        kind: .OverlayHud {
+            size: ui.app.Size.new(WIN_W, WIN_H)
+            origin: .Some(ui.app.Point.new(Edge.x(WIN_W.to_f64()).to_f32(), Edge.y(WIN_H.to_f64()).to_f32()))
+        }
+        motion: if Edge.still() == 1 { .Reduced } else { .Full }
+    })
+    if s.events_fd >= 0 { sh.fd(s.events_fd, .Edge) }
+    sh.every("refresh", std.time.Duration { ns: REFRESH_S * 1_000_000_000 }, .Refresh)
+    if s.open { sh.every("minute", std.time.Duration { ns: 20_000_000_000 }, .Minute) }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sys.Clock, std.sys.Random } {
+    s.now = std.sys.Clock.wall().ns / 1_000_000_000
+    match msg {
+        .Edge => {
+            loop {
+                let event = Edge.next()
+                if event == 0 { break }
+                if event == EDGE_ENTER {
+                    s.open = true
+                    refresh(s, FRESH_S)
+                } else if event == EDGE_LEAVE {
+                    s.open = false
+                    for i in 0..s.providers.len() { if s.providers[i].step != .Running { s.providers[i].step = .Idle } }
+                } else if event >= EDGE_DATA {
+                    let slot = (event - EDGE_DATA).to_u64()
+                    if slot < s.providers.len() {
+                        take(mut s, slot)
+                    } else if slot >= RESET_SLOT && slot - RESET_SLOT < s.providers.len() {
+                        told(mut s, slot - RESET_SLOT)
+                    }
+                }
+            }
+        }
+        .Refresh => refresh(s, 0)
+        .Minute => {}
+        .UseReset { i } => {
+            // Claude Code has its own dialog for this and no other way in: it asks there.
+            if s.providers[i].service == .Claude {
+                s.providers[i].step = if Edge.open("limit-reset.command") == 1 { .Elsewhere } else { .Told { outcome: .Unsure } }
+            } else {
+                s.providers[i].step = .Asking
+                s.providers[i].asked_at = std.sys.Clock.now()
+            }
+        }
+        .KeepReset { i } => { if answerable(s.providers[i], std.sys.Clock.now()) { s.providers[i].step = .Idle } }
+        .ConfirmReset { i } => { if answerable(s.providers[i], std.sys.Clock.now()) { confirm(mut s.providers[i], i) } }
+        .Quit => c.quit()
+    }
+    Edge.fit(OPEN_W.to_f64(), open_height(s).to_f64(), sensor_height(s))
+}
+
+/// The closed notch and the start of its curves.
+priv fn sensor_height(s: State) -> f64 { (rest_height(shown(s)) + 8.0).to_f64() }
+
+/// Asks again every provider whose last answer is at least `age` seconds old.
+pub fn refresh(s: State, age: i64) needs { Edge } {
+    for i in 0..s.providers.len() {
+        if s.now - s.providers[i].answered_at >= age { let _ = Edge.run(i, "--fetch ${s.providers[i].service.key()}") }
+    }
+}
+
+priv fn take(mut s: State, slot: u64) needs { Edge } {
+    let into: [u8; 16384] = [0u8; 16384]
+    let n = Edge.take(slot, mut into)
+    if s.providers[slot].outdated {
+        s.providers[slot].outdated = false
+        read(mut s.providers[slot], slot)
+        return
+    }
+    let reading = try { std.json.decode_bytes<Reading>(into[0..n])? } catch { std.json.Bad { .. } => .Failed }
+    settle(mut s.providers[slot], move reading, s.now)
+}
+
+/// Reads provider `i` again now that a reset may have changed it.
+priv fn read(mut p: Provider, i: u64) needs { Edge } {
+    // Should nothing start, the next opening asks again.
+    p.answered_at = 0
+    p.outdated = Edge.run(i, "--fetch ${p.service.key()}") == 0
+}
+
+/// Uses one reset, once the person said yes. The key outlives an unclear answer.
+priv fn confirm(mut p: Provider, i: u64) needs { Edge, std.sys.Random } {
+    if p.attempt.is_empty() {
+        p.held = reset_count(p)
+        p.attempt = try { "${std.Uuid.v4()?}" } catch { std.os.Errno { .. } => "" }
+    }
+    let started = !p.attempt.is_empty() && Edge.run(RESET_SLOT + i, "--use-reset ${p.service.key()} ${p.attempt}") == 1
+    p.step = if started { .Running } else { .Told { outcome: .Unsure } }
+}
+
+/// What the attempt on provider `i` came to; the limits are read again to show it.
+priv fn told(mut s: State, i: u64) needs { Edge } {
+    let into: [u8; 256] = [0u8; 256]
+    let n = Edge.take(RESET_SLOT + i, mut into)
+    let outcome = try { std.json.decode_bytes<Outcome>(into[0..n])? } catch { std.json.Bad { .. } => .Unsure }
+    if outcome != .Unsure { s.providers[i].attempt = "" }
+    s.providers[i].step = .Told { outcome }
+    read(mut s.providers[i], i)
+}
+
+/// Applies an answer: limits replace the old ones, a signed-out provider disappears, and a failure
+/// keeps the last good reading on screen with its age.
+pub fn settle(mut p: Provider, move r: Reading, now: i64) {
+    p.answered_at = now
+    match move r {
+        .Limits { limits, resets } => {
+            p.limits = move limits
+            p.resets = move resets
+            p.read_at = now
+            // One reset fewer: the attempt without an answer had gone through. Its key is spent, and a
+            // question about trying again is withdrawn: a yes would now use another reset.
+            if !p.attempt.is_empty() && p.step != .Running && reset_count(p) < p.held {
+                p.attempt = ""
+                if p.step == .Asking || p.step == (.Told { outcome: .Unsure }) { p.step = .Told { outcome: .Done } }
+            }
+        }
+        .Absent => {
+            p.limits = []
+            p.resets = []
+        }
+        .Failed => {}
+    }
+}
+
+priv fn mark(s: Service) -> str {
+    match s { .Claude => LOGO_CLAUDE, .Antigravity => LOGO_ANTIGRAVITY, .Codex => LOGO_CODEX }
+}
+
+/// Draws the providers' marks once the window can hold images.
+pub fn upload_logos(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    for i in 0..s.providers.len() {
+        if !s.providers[i].logo.is_none() { continue }
+        let art = try { svg.render(mark(s.providers[i].service), 56, 56)? } catch { _ => continue }
+        s.providers[i].logo = w.upload_image(art.pixels, art.width, art.height)
+    }
+}
+
+pub fn start() -> State {
+    let s = State {}
+    for service in SERVICES { s.providers.push(Provider { service }) }
+    s
+}
+
+priv fn run() needs { ui.WindowHost, Edge, std.sys.Clock, std.sys.Random } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let s = start()
+    s.now = std.sys.Clock.wall().ns / 1_000_000_000
+    s.events_fd = Edge.events()
+    refresh(s, 0)
+    let ready = false
+    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, draw, { mut s, move m, mut c => on(mut s, m, mut c) }) {
+        if ready || !r.is_open(.Notch) { continue }
+        let _ = r.with_window(.Notch) { mut w =>
+            let _ = w.set_dock_icon_visible(false)
+            upload_logos(mut s, mut w)
+        }
+        ready = Edge.attach(WIN_W.to_f64(), WIN_H.to_f64(), 13.0, sensor_height(s)) == 1
+        r.invalidate_all()
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost, Edge } {
+        if std.sys.Env.arg(0) is .Some(flag) {
+            if flag == "--fetch" {
+                let name = std.sys.Env.arg(1) ?? ""
+                for s in SERVICES {
+                    if s.key() == name { std.sys.Stdio.write_out(std.json.encode(fetch(s)))? }
+                }
+                return 0
+            }
+            if flag == "--use-reset" {
+                // Only the notch asks for this, after the person confirmed.
+                let key = std.sys.Env.arg(2) ?? ""
+                if std.sys.Env.arg(1) != .Some("codex") || key.is_empty() { return 2 }
+                std.sys.Stdio.write_out(std.json.encode(use_codex_reset(key)))?
+                return 0
+            }
+        }
+        run()
+        0
+    }
+}

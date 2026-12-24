@@ -1,0 +1,149 @@
+namespace jauge
+
+priv fn t_draw(s: State, mut v: ui.View<Msg>) { draw(.Notch, s, mut v) }
+
+priv fn one(move label: str, used: f64) -> Reading {
+    .Limits { limits: [Limit { label: move label, used, resets_at: 5000, window: 5 * HOUR }] }
+}
+
+test "a provider shows once it gives limits and leaves when it signs out" {
+    let s = start()
+    assert shown(s) == 0
+    settle(mut s.providers[0], one("Session", 10.0), 100)
+    settle(mut s.providers[2], .Absent, 100)
+    assert shown(s) == 1
+    settle(mut s.providers[0], .Absent, 200)
+    assert shown(s) == 0
+}
+
+test "a failed read keeps the last good one and its age" {
+    let s = start()
+    settle(mut s.providers[1], one("Semaine", 26.0), 100)
+    settle(mut s.providers[1], .Failed, 400)
+    assert shown(s) == 1
+    assert s.providers[1].read_at == 100
+    assert s.providers[1].answered_at == 400
+}
+
+test "the panel hugs what it shows and fits its window" {
+    let s = start()
+    let empty = open_height(s)
+    settle(mut s.providers[0], one("Session", 10.0), 100)
+    let single = open_height(s)
+    settle(mut s.providers[1], one("Session", 10.0), 100)
+    assert open_height(s) > single
+    assert empty < single + ROW_H
+    // The fullest case: three Claude limits, four Antigravity ones, two Codex ones, and resets.
+    let l = Limit { label: "Session", used: 1.0, resets_at: 5000, window: 5 * HOUR }
+    let r = Reset { kind: .Full, left: 1, expires_at: 5000, seen_at: 100 }
+    let counts: [u64; 3] = [3, 4, 2]
+    let kinds: [u64; 3] = [2, 0, 1]
+    for i in 0..3 {
+        let limits: Vec<Limit> = []
+        for _k in 0..counts[i] { limits.push(l.clone()) }
+        let resets: Vec<Reset> = []
+        for _k in 0..kinds[i] { resets.push(r.clone()) }
+        settle(mut s.providers[i], .Limits { limits: move limits, resets: move resets }, 100)
+    }
+    assert open_height(s) + 2.0 * 24.0 <= WIN_H
+}
+
+test "closed shows no text, open shows each connected provider and never a missing one" {
+    let s = start()
+    s.now = 4000
+    settle(mut s.providers[0], one("Fable", 12.0), 4000)
+    settle(mut s.providers[2], .Absent, 4000)
+    let closed = words(s)
+    assert !closed.contains("Claude")
+    s.open = true
+    let open = words(s)
+    assert open.contains("Claude")
+    assert open.contains("Fable")
+    assert open.contains("Quitter")
+    assert !open.contains("Codex")
+}
+
+test "a reset asks before it is used, and its outcome outlives the reset itself" {
+    let s = start()
+    s.now = 4000
+    s.open = true
+    settle(mut s.providers[2], one("Session", 90.0), 4000)
+    assert !words(s).contains("Utiliser")
+    let r = Reset { kind: .Full, left: 1, expires_at: 4000 + 2 * HOUR, seen_at: 0 }
+    settle(mut s.providers[2], .Limits { limits: s.providers[2].limits.clone(), resets: [r] }, 4000)
+    let idle = words(s)
+    assert idle.contains("1 reset complet")
+    assert idle.contains("Expire dans 2 h")
+    assert idle.contains("Utiliser")
+    assert !idle.contains("Oui")
+    s.providers[2].step = .Asking
+    let asking = words(s)
+    assert asking.contains("Utiliser 1 reset ?")
+    assert asking.contains("Oui")
+    assert asking.contains("Non")
+    s.providers[2].step = .Running
+    assert !words(s).contains("Oui")
+    // Used: the next reading has no reset left, the outcome still reads.
+    s.providers[2].step = .Told { outcome: .Done }
+    settle(mut s.providers[2], one("Session", 0.0), 4001)
+    assert words(s).contains("Limites remises à zéro")
+    s.providers[2].step = .Idle
+    assert !words(s).contains("reset")
+}
+
+test "a double click on the button does not answer its question" {
+    let p = Provider { service: .Codex, step: .Asking, asked_at: 1_000_000_000 }
+    assert !answerable(p, 1_250_000_000)
+    assert answerable(p, 1_700_000_000)
+    p.step = .Idle
+    assert !answerable(p, 1_700_000_000)
+}
+
+test "a missing reset settles the attempt that got no answer" {
+    let s = start()
+    let r = Reset { kind: .Full, left: 2, expires_at: 0, seen_at: 0 }
+    let limits: Vec<Limit> = [Limit { label: "Session", used: 90.0, resets_at: 5000, window: 5 * HOUR }]
+    s.providers[2].attempt = "key"
+    s.providers[2].held = 2
+    s.providers[2].step = .Told { outcome: .Unsure }
+    settle(mut s.providers[2], .Limits { limits: limits.clone(), resets: [r.clone()] }, 100)
+    assert s.providers[2].attempt == "key"
+    assert s.providers[2].step == (.Told { outcome: .Unsure })
+    r.left = 1
+    let retrying = s.providers[2].clone()
+    retrying.step = .Asking
+    settle(mut retrying, .Limits { limits: limits.clone(), resets: [r.clone()] }, 200)
+    assert !answerable(retrying, 1_000_000_000_000)
+    assert retrying.step == (.Told { outcome: .Done })
+    settle(mut s.providers[2], .Limits { limits: move limits, resets: [move r] }, 200)
+    assert s.providers[2].attempt == ""
+    assert s.providers[2].step == (.Told { outcome: .Done })
+}
+
+test "a reset line reads its kind, its count and its deadline" {
+    let r = Reset { kind: .Full, left: 2, expires_at: 100_000, seen_at: 90_000 }
+    assert reset_title(r) == "2 resets complets"
+    assert reset_expiry(r, 90_000) == "Expire dans 2 h 46"
+    let week = Reset { kind: .Week, left: 1, expires_at: 0, seen_at: 0 }
+    assert reset_title(week) == "1 reset semaine"
+    assert reset_expiry(week, 5) == "En réserve"
+}
+
+test "the footer gives the age of the limits, and of the resets once they are older" {
+    let s = start()
+    s.now = 100_000
+    assert freshness(s) == ""
+    let limits: Vec<Limit> = [Limit { label: "Session", used: 1.0, resets_at: 5000, window: 5 * HOUR }]
+    settle(mut s.providers[0], .Limits { limits: limits.clone(), resets: [Reset { kind: .Full, left: 1, expires_at: 0, seen_at: 99_000 }] }, 100_000)
+    assert freshness(s) == "À jour"
+    settle(mut s.providers[0], .Limits { limits: move limits, resets: [Reset { kind: .Full, left: 1, expires_at: 0, seen_at: 90_000 }] }, 100_000)
+    assert freshness(s) == "À jour · resets il y a 2 h 46"
+}
+
+/// Every text on the first frame of `s`.
+priv fn words(s: State) -> str {
+    let w = ui.Scene.open<Msg>(256, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, t_draw)
+    try { std.text.from_utf8_slice(w.slab.v.decl.bytes)? } catch { std.Malformed { .. } => "" }
+}

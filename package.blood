@@ -1,0 +1,20 @@
+/// Jauge: a small notch on the right edge of the screen that unfolds on hover to show how much of
+/// each AI subscription is used, and whether the pace holds until the reset.
+Package {
+    name: "jauge"
+    version: "0.1.0"
+    entry: "jauge.main"
+    deps: [
+        Dep { name: "svg", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["jauge_edge_*"]
+        macos: Link {
+            c_sources: ["native/edge.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit"]
+        }
+    }
+}

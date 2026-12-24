@@ -1,0 +1,56 @@
+/// Development tool: plays the opening and the closing offscreen with sample limits and writes a PNG
+/// of each moment. `blood build jauge.shots.main -o shots && ./shots DIR`.
+namespace jauge.shots
+
+/// Two connected providers, one of them running hot.
+pub fn sample(now: i64) -> jauge.State {
+    let s = jauge.start()
+    s.now = now
+    jauge.settle(mut s.providers[0], .Limits { limits: [
+        jauge.Limit { label: "Session", used: 61.0, resets_at: now + 2 * jauge.HOUR + 24 * jauge.MINUTE, window: 5 * jauge.HOUR },
+        jauge.Limit { label: "Semaine", used: 39.0, resets_at: now + jauge.DAY + 7 * jauge.HOUR, window: 7 * jauge.DAY },
+        jauge.Limit { label: "Fable", used: 12.0, resets_at: now + jauge.DAY + 7 * jauge.HOUR, window: 7 * jauge.DAY },
+    ], resets: [jauge.Reset { kind: .Full, left: 1, expires_at: now + 8 * jauge.HOUR + 38 * jauge.MINUTE, seen_at: now }] }, now)
+    jauge.settle(mut s.providers[1], .Limits { limits: [
+        jauge.Limit { label: "Session", used: 0.0, resets_at: now + 4 * jauge.HOUR, window: 5 * jauge.HOUR },
+        jauge.Limit { label: "Semaine", used: 58.0, resets_at: now + 3 * jauge.DAY + 12 * jauge.HOUR, window: 7 * jauge.DAY },
+    ] }, now - 2 * jauge.MINUTE)
+    jauge.settle(mut s.providers[2], .Absent, now)
+    s
+}
+
+priv fn stage(_s: jauge.State, mut sh: ui.app.Shell<jauge.Win, jauge.Msg>) {
+    sh.window(.Notch, "Jauge", jauge.WIN_W, jauge.WIN_H)
+    sh.every("frame", std.time.Duration { ns: 8_000_000 }, .Minute)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.arg(0) ?? "."
+        let r = ui.app.Runner.open_headless<jauge.Win, jauge.Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        let s = sample(1_798_154_460)
+        let moments: [i64; 13] = [0, 40, 80, 120, 160, 220, 300, 420, 1200, 1240, 1300, 1380, 1700]
+        let begun = std.sys.Clock.now()
+        let at: u64 = 0
+        let turns: u64 = 0
+        while r.next(mut s, stage, jauge.draw, { mut _s, move _m, mut _c => {} }) {
+            turns += 1
+            if turns == 1 {
+                let _ = r.with_window(.Notch) { mut w => jauge.upload_logos(mut s, mut w) }
+                r.invalidate_all()
+            }
+            if turns < 6 { begun = std.sys.Clock.now(); continue }
+            let ms = (std.sys.Clock.now() - begun).to_i64() / 1_000_000
+            if at >= 13 { break }
+            if ms < moments[at] { continue }
+            let name = "$dir/${100 + at}-$ms.png"
+            let _ = r.with_window(.Notch) { mut w => let _ = w.screenshot(name) }
+            at += 1
+            if at == 1 { s.open = true; r.invalidate_all() }
+            if at == 9 { s.open = false; r.invalidate_all() }
+        }
+        0
+    }
+}

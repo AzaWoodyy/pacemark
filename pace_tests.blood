@@ -1,0 +1,52 @@
+namespace jauge
+
+priv fn five_hours(used: f64, gone: i64) -> Limit {
+    Limit { label: "Session", used, resets_at: 1_000_000 + 5 * HOUR - gone, window: 5 * HOUR }
+}
+
+test "an even pace lands on its projection and stays calm" {
+    let p = pace(five_hours(25.0, 2 * HOUR + 30 * MINUTE), 1_000_000)
+    assert p.projected == 50.0
+    assert p.tone == .Calm
+    assert note(p) == "Finira vers 50 %"
+}
+
+test "a fast pace says when the quota runs dry" {
+    let p = pace(five_hours(60.0, 2 * HOUR), 1_000_000)
+    assert p.tone == .Hot
+    assert note(p) == "À sec dans 1 h 20"
+    let q = pace(five_hours(44.0, 2 * HOUR), 1_000_000)
+    assert q.tone == .Warn
+}
+
+test "the first minutes give no verdict" {
+    let p = pace(five_hours(3.0, 2 * MINUTE), 1_000_000)
+    assert p.tone == .Calm
+    assert note(p) == "Vient de commencer"
+}
+
+test "an exhausted, an untouched and a finished window" {
+    assert note(pace(five_hours(100.0, HOUR), 1_000_000)) == "Limite atteinte"
+    assert pace(five_hours(100.0, HOUR), 1_000_000).tone == .Hot
+    assert note(pace(five_hours(0.0, HOUR), 1_000_000)) == "Pas entamée"
+    assert reset_note(five_hours(0.0, HOUR), 1_000_000) == ""
+    assert reset_note(five_hours(5.0, HOUR), 1_000_000) == "reset 4 h"
+    let over = Limit { label: "Session", used: 80.0, resets_at: 999_000, window: 5 * HOUR }
+    assert note(pace(over, 1_000_000)) == "Pas entamée"
+    assert reset_note(over, 1_000_000) == ""
+}
+
+test "spans read like French durations" {
+    assert span(20) == "1 min"
+    assert span(49 * MINUTE) == "49 min"
+    assert span(HOUR) == "1 h"
+    assert span(12 * HOUR + 3 * MINUTE) == "12 h 03"
+    assert span(3 * DAY + 12 * HOUR + 59) == "3 j 12 h"
+    assert span(2 * DAY + 59 * MINUTE) == "2 j"
+}
+
+test "the lead limit is the one heading highest, not the most used" {
+    let ls: Vec<Limit> = [five_hours(50.0, 4 * HOUR + 30 * MINUTE), five_hours(30.0, HOUR)]
+    let .Some(p) = lead(ls, 1_000_000) else { assert false; return }
+    assert p.used == 30.0
+}

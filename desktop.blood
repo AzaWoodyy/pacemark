@@ -1,0 +1,143 @@
+/// The unused resets of a Claude account, as Claude Desktop last saw them.
+///
+/// Claude Code does not print them, and asking the server would take its login token. Claude Desktop
+/// keeps the answer behind its own Settings > Usage page in its HTTP cache, so this reads that one
+/// entry, after CodeNotch's `ClaudeDesktopUsageCache` (MIT). Every other file is judged on its URL
+/// alone; no cookie, token or page is read.
+namespace jauge
+
+/// What a reset refills.
+@derive(std.Json, std.Eq, Copy)
+pub enum ResetKind { Session, Week, Fable, Full }
+
+/// Resets that wait to be used, all of one kind.
+@derive(std.Json, std.Eq)
+pub struct Reset {
+    kind: ResetKind
+    left: i64
+    /// Unix seconds; `0` when none is known.
+    expires_at: i64
+    /// When this was true, for a source that lags behind; `0` when it is live.
+    seen_at: i64
+}
+
+priv const CACHE: str = "Library/Application Support/Claude/Cache/Cache_Data"
+/// Chromium's Simple Cache: a magic number, then the key's length at byte 12 and the key at byte 24.
+priv const ENTRY_MAGIC: u64 = 0xfcfb_6d1b_a772_5c30
+priv const HEADER: u64 = 24
+priv const MAX_ENTRY: u64 = 524_288
+
+/// A cache entry that answers for `organization`, newest first.
+priv struct Seen { at: i64, body: str }
+
+pub fn desktop_resets(home: str, now: i64) -> Vec<Reset> needs { std.sys.Fs } {
+    let account = try {
+        let text = std.sys.Fs.read_text("$home/.claude.json")?
+        std.json.Cursor.new(text).field("oauthAccount")?.field("organizationUuid")?.as_str()?
+    } catch { _ => return [] }
+    let names = try { std.sys.Fs.list("$home/$CACHE")? } catch { std.sys.IoError { .. } => return [] }
+    let best: Option<Seen> = .None
+    for n in names {
+        if !n.name.ends_with("_0") { continue }
+        let .Some(seen) = (try { cached_answer("$home/$CACHE/${n.name}", account)? } catch { std.sys.IoError { .. } => .None }) else { continue }
+        let newer = match best { .Some(b) => seen.at > b.at, .None => true }
+        if newer { best = .Some(move seen) }
+    }
+    match best { .Some(b) => read_grants(b.body, b.at, now), .None => [] }
+}
+
+/// The body of the entry at `path` when it is `account`'s usage answer with its resets.
+priv fn cached_answer(path: str, account: str) -> Option<Seen> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.stat(path)?
+    if stat.len <= HEADER || stat.len > MAX_ENTRY { return .None }
+    let head = std.bytes.Bytes.new()
+    {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let got = try std.sys.Fs.read_at(fd, 0, HEADER + 400, mut head)
+        std.sys.Fs.close(move fd)?
+        let _ = got?
+    }
+    if !is_reset_answer(head.view_of(), account) { return .None }
+    let entry = std.sys.Fs.read(path)?
+    let .Some(body) = entry_body(entry) else { return .None }
+    .Some(Seen { at: stat.modified.ns / 1_000_000_000, body: move body })
+}
+
+/// Whether an entry's key names the resets request of `account` on claude.ai.
+priv fn is_reset_answer(head: [u8], account: str) -> bool {
+    if account.is_empty() || head.len <= HEADER || std.bytes.load_u64_le(head, 0) != ENTRY_MAGIC { return false }
+    let n = std.bytes.load_u32_le(head, 12).to_u64()
+    if n > head.len - HEADER { return false }
+    let key = try { std.text.from_utf8_slice(head[HEADER..HEADER + n])? } catch { std.Malformed { .. } => return false }
+    key.contains("https://claude.ai/api/organizations/$account/usage?") && key.contains("cedar_ember=1")
+}
+
+priv fn entry_body(entry: [u8]) -> Option<str> {
+    let start = HEADER + std.bytes.load_u32_le(entry, 12).to_u64()
+    if start >= entry.len { return .None }
+    let rest = entry[start..entry.len]
+    try {
+        // The headers follow the compressed frame, which has to be cut out first.
+        let (_, n) = std.compress.zstd.scan_frame(rest)?
+        let raw = std.compress.zstd.decompress(rest[0..n], MAX_ENTRY)?
+        .Some(std.text.from_utf8(raw)?)
+    } catch { _ => .None }
+}
+
+/// The unused grants in a usage answer, grouped by what they refill.
+pub fn read_grants(body: str, seen_at: i64, now: i64) -> Vec<Reset> {
+    let resets: Vec<Reset> = []
+    try { grants(body, seen_at, now, mut resets)? } catch { std.json.Bad { .. } => {} }
+    resets
+}
+
+priv fn grants(body: str, seen_at: i64, now: i64, mut resets: Vec<Reset>) fails { std.json.Bad } {
+    let .Some(block) = std.json.Cursor.new(body).opt_field("cedar_ember")? else { return }
+    if !block.field("eligible")?.as_bool()? { return }
+    let list = block.field("grants")?
+    while list.next_elem()? is .Some(g) {
+        let left = g.field("resets_left")?.as_i64()?
+        let paused = match g.opt_field("paused")? { .Some(p) => p.as_bool()?, .None => false }
+        let starts_at = moment(g, "starts_at")?
+        let expires_at = moment(g, "ends_at")?
+        if left <= 0 || paused || starts_at > now || (expires_at != 0 && expires_at <= now) { continue }
+        let kind = refills(g)?
+        let known = false
+        for i in 0..resets.len() {
+            if resets[i].kind != kind { continue }
+            known = true
+            resets[i].left += left
+            if expires_at != 0 && (resets[i].expires_at == 0 || expires_at < resets[i].expires_at) { resets[i].expires_at = expires_at }
+        }
+        if !known { resets.push(Reset { kind, left, expires_at, seen_at }) }
+    }
+}
+
+priv fn moment(g: std.json.Cursor, key: str) -> i64 fails { std.json.Bad } {
+    let .Some(t) = g.opt_field(key)? else { return 0 }
+    let text = t.as_str()?
+    try { std.time.parse_rfc3339(text)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 }
+}
+
+/// Claude Code's own grouping: giving weekly usage back marks a Fable reset, then comes the declared
+/// type, then what the grant clears.
+priv fn refills(g: std.json.Cursor) -> ResetKind fails { std.json.Bad } {
+    if g.opt_field("gives_back_weekly")? is .Some(b) { if b.as_bool()? { return .Fable } }
+    if g.opt_field("type")? is .Some(t) {
+        if t.kind()? is .Str {
+            let name = t.as_str()?
+            if name == "session" { return .Session }
+            if name == "weekly" { return .Week }
+            if name == "full" { return .Full }
+        }
+    }
+    let session = false
+    let other = false
+    if g.opt_field("clears")? is .Some(list) {
+        let cs = list
+        while cs.next_elem()? is .Some(c) {
+            if c.kind()? is .Str { if c.as_str()? == "five_hour" { session = true } else { other = true } }
+        }
+    }
+    if session && !other { .Session } else if other && !session { .Week } else { .Full }
+}

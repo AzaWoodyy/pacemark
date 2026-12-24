@@ -1,0 +1,181 @@
+// What Blood's window layer does not cover: keeping the panel on the right edge of the main screen,
+// letting clicks through while the notch is closed, and waking the app on hover without polling.
+//
+// Closed, the panel ignores the mouse and a small sensor window the size of the visible notch
+// watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
+// leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
+#import <AppKit/AppKit.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_DATA = 16, EDGE_SLOTS = 8 };
+
+static int g_pipe[2] = { -1, -1 };
+static NSPanel *g_sensor;
+static __weak NSWindow *g_panel;
+static NSTimer *g_watch;
+static NSSize g_size, g_rest, g_body;
+static NSData *g_data[EDGE_SLOTS];
+static bool g_busy[EDGE_SLOTS];
+
+static void post(uint8_t event) {
+    if (g_pipe[1] >= 0) (void)!write(g_pipe[1], &event, 1);
+}
+
+static NSScreen *main_screen(void) { return NSScreen.screens.firstObject; }
+
+static NSRect on_edge(NSSize size) {
+    NSRect s = main_screen().frame;
+    return NSMakeRect(NSMaxX(s) - size.width, NSMidY(s) - size.height / 2, size.width, size.height);
+}
+
+static void place(void) {
+    if (!main_screen()) return;
+    [g_panel setFrame:on_edge(g_size) display:YES];
+    [g_sensor setFrame:on_edge(g_rest) display:YES];
+}
+
+static void open_body(void);
+
+@interface EdgeSensor : NSView
+@end
+@implementation EdgeSensor
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *a in self.trackingAreas.copy) [self removeTrackingArea:a];
+    [self addTrackingArea:[[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+               owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; open_body(); }
+@end
+
+static void close_body(void) {
+    [g_watch invalidate];
+    g_watch = nil;
+    g_panel.ignoresMouseEvents = YES;
+    [g_sensor orderFrontRegardless];
+    post(EDGE_LEAVE);
+}
+
+static void open_body(void) {
+    if (g_watch || !g_panel) return;
+    g_panel.ignoresMouseEvents = NO;
+    [g_sensor orderOut:nil];
+    __block int outside = 0;
+    g_watch = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        // A little slack around the body, then a short grace, so brushing the border keeps it open.
+        NSRect zone = NSInsetRect(on_edge(g_body), -10, -10);
+        outside = NSPointInRect(NSEvent.mouseLocation, zone) ? 0 : outside + 1;
+        if (outside >= 4) close_body();
+    }];
+    post(EDGE_ENTER);
+}
+
+// Opens the event pipe and returns the end to wait on, or -1.
+int32_t jauge_edge_events(void) {
+    if (g_pipe[0] >= 0) return g_pipe[0];
+    if (pipe(g_pipe) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
+        fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+    return g_pipe[0];
+}
+
+// The next event, or 0 when none is waiting.
+int32_t jauge_edge_next(void) {
+    uint8_t event = 0;
+    return read(g_pipe[0], &event, 1) == 1 ? event : 0;
+}
+
+// Bottom-left corner of a `w` by `h` panel centred on the right edge.
+double jauge_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
+double jauge_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
+
+// Whether the person asked the system for less motion.
+int32_t jauge_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+// Takes charge of the app's panel once it exists. Returns 1 when done.
+int32_t jauge_edge_attach(double w, double h, double rest_w, double rest_h) {
+    if (g_panel) return 1;
+    for (NSWindow *win in NSApp.windows) {
+        if ([win isKindOfClass:NSPanel.class] && win.visible) g_panel = win;
+    }
+    if (!g_panel) return 0;
+    g_size = NSMakeSize(w, h);
+    g_rest = NSMakeSize(rest_w, rest_h);
+    g_body = g_rest;
+    g_panel.ignoresMouseEvents = YES;
+
+    g_sensor = [[NSPanel alloc] initWithContentRect:on_edge(g_rest)
+                                          styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                            backing:NSBackingStoreBuffered
+                                              defer:NO];
+    g_sensor.releasedWhenClosed = NO;
+    g_sensor.opaque = NO;
+    g_sensor.hasShadow = NO;
+    // The window server skips fully transparent windows; this sits behind the black notch anyway.
+    g_sensor.backgroundColor = [NSColor colorWithWhite:0 alpha:0.02];
+    g_sensor.level = g_panel.level;
+    g_sensor.collectionBehavior = g_panel.collectionBehavior;
+    g_sensor.contentView = [EdgeSensor new];
+    place();
+    [g_sensor orderFrontRegardless];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { (void)n; place(); }];
+    return 1;
+}
+
+// Follows what the notch shows: the unfolded body, for leaving it, and the closed notch the sensor covers.
+void jauge_edge_fit(double body_w, double body_h, double rest_h) {
+    g_body = NSMakeSize(body_w, body_h);
+    if (!g_sensor || g_rest.height == rest_h) return;
+    g_rest.height = rest_h;
+    [g_sensor setFrame:on_edge(g_rest) display:YES];
+}
+
+// Runs this program in the background with the space-separated `args`; one run per slot at a time.
+// Returns 1 when it started.
+int32_t jauge_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
+    if (slot >= EDGE_SLOTS || g_busy[slot]) return 0;
+    NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
+    NSTask *task = [NSTask new];
+    task.executableURL = NSBundle.mainBundle.executableURL;
+    task.arguments = [line componentsSeparatedByString:@" "];
+    task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    NSPipe *out = [NSPipe pipe];
+    task.standardOutput = out;
+    if (![task launchAndReturnError:nil]) return 0;
+    g_busy[slot] = true;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSData *data = [out.fileHandleForReading readDataToEndOfFile];
+        [task waitUntilExit];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_data[slot] = data;
+            g_busy[slot] = false;
+            post((uint8_t)(EDGE_DATA + slot));
+        });
+    });
+    return 1;
+}
+
+// Opens a file of the app's bundle the way the Finder would. Returns 1 when it could.
+int32_t jauge_edge_open(const uint8_t *name, size_t len) {
+    NSString *file = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
+    NSURL *url = [NSBundle.mainBundle URLForResource:file withExtension:nil];
+    return url && [NSWorkspace.sharedWorkspace openURL:url];
+}
+
+// Copies what the last run of `slot` printed into `into` and returns its length.
+uint64_t jauge_edge_take(uint64_t slot, uint8_t *into, size_t cap) {
+    if (slot >= EDGE_SLOTS || !g_data[slot]) return 0;
+    size_t n = MIN(g_data[slot].length, cap);
+    memcpy(into, g_data[slot].bytes, n);
+    g_data[slot] = nil;
+    return n;
+}

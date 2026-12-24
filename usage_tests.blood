@@ -1,0 +1,152 @@
+namespace jauge
+
+// 2026-12-25T00:21:00+01:00 in Paris.
+priv const NOW: i64 = 1_798_154_460
+priv const PARIS: i64 = 3600
+
+priv fn limits_of(r: Reading) -> Vec<Limit> {
+    match r { .Limits { limits, .. } => limits.clone(), _ => [] }
+}
+
+test "claude usage gives the session, the week and Fable" {
+    let r = read_claude("""
+        {"type":"result","is_error":false,"result":"You are currently using your subscription to power your Claude Code usage\\n\\nCurrent session: 6% used · 59m of 5h · resets Dec 25 at 2:20am (Europe/Paris)\\nCurrent week (all models): 39% used · day 6 of 7 · resets Dec 26 at 6am (Europe/Paris)\\nCurrent week (Fable): 12% used · resets Dec 26 at 6am (Europe/Paris)\\n\\nWhat's contributing to your usage?\\n Current week: noise"}
+        """, NOW, PARIS)
+    let ls = limits_of(r)
+    assert ls.len() == 3
+    assert ls[0] == Limit { label: "Session", used: 6.0, resets_at: NOW + HOUR + 59 * MINUTE, window: 5 * HOUR }
+    assert ls[1] == Limit { label: "Semaine", used: 39.0, resets_at: NOW + 29 * HOUR + 39 * MINUTE, window: 7 * DAY }
+    assert ls[2].label == "Fable"
+    assert ls[2].used == 12.0
+}
+
+test "an untouched claude session has no reset" {
+    let ls = limits_of(read_claude("""
+        {"result":"Current session: 0% used\\nCurrent week (Sonnet only): 3% used · resets Jan 1 at 6am (Europe/Paris)"}
+        """, NOW, PARIS))
+    assert ls[0].resets_at == 0
+    assert ls[1].label == "Sonnet"
+}
+
+test "a signed-out claude is absent and noise is a failure" {
+    assert read_claude("""
+        {"is_error":false,"subtype":"success","result":"Estimated cost:        $0.0000\\nTotal duration (API):  0s\\nUsage:                 0 input, 0 output, 0 cache read, 0 cache write"}
+        """, NOW, PARIS) == .Absent
+    assert read_claude("""
+        {"result":"You are currently using your subscription to power your Claude Code usage\\n\\nEstimated cost: 0"}
+        """, NOW, PARIS) == .Failed
+    assert read_claude("""
+        {"is_error":true,"result":"Not logged in · Please run /login"}
+        """, NOW, PARIS) == .Absent
+    assert read_claude("""
+        {"result":"Something new"}
+        """, NOW, PARIS) == .Failed
+    assert read_claude("", NOW, PARIS) == .Failed
+    assert read_claude("<html>", NOW, PARIS) == .Failed
+}
+
+test "claude dates cross the new year and read a bare clock" {
+    let .Some(jan) = claude_date("Jan 1 at 6am", NOW, PARIS) else { assert false; return }
+    assert jan - NOW == 7 * DAY + 5 * HOUR + 39 * MINUTE
+    let new_year = NOW + 8 * DAY
+    let .Some(dec) = claude_date("Dec 31 at 12pm", new_year, PARIS) else { assert false; return }
+    assert dec < new_year
+    assert claude_date("2:20am", NOW, PARIS) == .Some(NOW + HOUR + 59 * MINUTE)
+    assert claude_date("12am", NOW, PARIS) == .Some(NOW + 23 * HOUR + 39 * MINUTE)
+    assert claude_date("Feb 30 at 6am", NOW, PARIS) == .None
+    assert claude_date("soon", NOW, PARIS) == .None
+}
+
+test "antigravity shows Gemini and hides an unused Claude and GPT quota" {
+    let ls = limits_of(read_antigravity("""
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-24T21:33:10Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":1}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}
+        """))
+    assert ls.len() == 3
+    assert ls[0] == Limit { label: "Session", used: 0.0, resets_at: 0, window: 5 * HOUR }
+    assert ls[1] == Limit { label: "Semaine", used: 25.0, resets_at: 1_798_147_990, window: 7 * DAY }
+    assert ls[2].label == "Claude/GPT semaine"
+}
+
+test "antigravity without a login is absent" {
+    assert read_antigravity("You are not logged into Antigravity. Select login method:") == .Absent
+    assert read_antigravity("{}") == .Failed
+}
+
+test "codex reads its two windows and treats a refused login as absent" {
+    let ls = limits_of(read_codex("""
+        {"id":1,"result":{}}
+        {"method":"note"}
+        {"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798160000},"secondary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":null}}}}
+        """))
+    assert ls.len() == 2
+    assert ls[0] == Limit { label: "Session", used: 12.0, resets_at: 1_798_160_000, window: 5 * HOUR }
+    assert ls[1].label == "Semaine"
+    assert read_codex("""
+        {"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: 401 Unauthorized"}}
+        """) == .Absent
+    assert read_codex("""
+        {"id":2,"error":{"code":-32603,"message":"network is unreachable"}}
+        """) == .Failed
+    assert read_codex("") == .Failed
+}
+
+test "claude grants count when they can still be used, grouped by what they refill" {
+    let rs = read_grants("""
+        {"cedar_ember":{"eligible":true,"next_grant_id":"a","grants":[
+        {"id":"a","resets_left":1,"starts_at":"2026-12-01T00:00:00+00:00","ends_at":"2026-12-25T07:59:00+00:00","paused":false,"clears":["five_hour","seven_day"]},
+        {"id":"b","resets_left":2,"type":"full","ends_at":"2027-01-10T00:00:00Z"},
+        {"id":"c","resets_left":1,"gives_back_weekly":true,"ends_at":null},
+        {"id":"d","resets_left":0,"type":"weekly"},
+        {"id":"e","resets_left":1,"type":"weekly","paused":true},
+        {"id":"f","resets_left":1,"type":"weekly","ends_at":"2026-12-24T00:00:00Z"},
+        {"id":"g","resets_left":1,"type":"weekly","starts_at":"2026-12-30T00:00:00Z"}]}}
+        """, NOW, NOW)
+    assert rs.len() == 2
+    assert rs[0] == Reset { kind: .Full, left: 3, expires_at: NOW + 8 * HOUR + 38 * MINUTE, seen_at: NOW }
+    assert rs[1] == Reset { kind: .Fable, left: 1, expires_at: 0, seen_at: NOW }
+    assert read_grants("""
+        {"cedar_ember":{"eligible":false,"grants":[{"id":"a","resets_left":1}]}}
+        """, NOW, NOW).is_empty()
+    assert read_grants("""
+        {"cedar_ember":null}
+        """, NOW, NOW).is_empty()
+}
+
+test "codex earned resets come with their first expiry" {
+    let r = read_codex("""
+        {"id":2,"result":{"rateLimits":{"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":1798160000}},"rateLimitResetCredits":{"availableCount":2,"credits":[{"id":"x","status":"available","resetType":"codexRateLimits","grantedAt":1,"expiresAt":1798500000},{"id":"y","status":"available","resetType":"codexRateLimits","grantedAt":1,"expiresAt":1798400000},{"id":"z","status":"redeemed","resetType":"codexRateLimits","grantedAt":1,"expiresAt":1798300000}]}}}
+        """)
+    let resets: Vec<Reset> = match r { .Limits { resets, .. } => resets.clone(), _ => [] }
+    assert resets.len() == 1
+    assert resets[0] == Reset { kind: .Full, left: 2, expires_at: 1_798_400_000, seen_at: 0 }
+}
+
+test "codex limits survive resets that cannot be read" {
+    let r = read_codex("""
+        {"id":2,"result":{"rateLimits":{"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":1798160000}},"rateLimitResetCredits":{"availableCount":2,"credits":[{"id":"x"}]}}}
+        """)
+    match r {
+        .Limits { limits, resets } => {
+            assert limits.len() == 1
+            assert resets.is_empty()
+        }
+        _ => { assert false }
+    }
+}
+
+test "codex says what became of a reset, and silence is never a success" {
+    assert read_codex_reset("""
+        {"id":1,"result":{}}
+        {"id":2,"result":{"outcome":"reset"}}
+        """) == .Done
+    assert read_codex_reset("""
+        {"id":2,"result":{"outcome":"nothingToReset"}}
+        """) == .Nothing
+    assert read_codex_reset("""
+        {"id":2,"result":{"outcome":"noCredit"}}
+        """) == .NoneLeft
+    assert read_codex_reset("""
+        {"id":2,"error":{"code":-1,"message":"timeout"}}
+        """) == .Unsure
+    assert read_codex_reset("") == .Unsure
+}

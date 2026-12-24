@@ -1,0 +1,240 @@
+/// Turns what each command-line tool prints into limits. Pure: `fetch.blood` runs the tools.
+namespace jauge
+
+/// What one read of a provider gave.
+@derive(std.Json, std.Eq)
+pub enum Reading {
+    Limits { limits: Vec<Limit>, resets: Vec<Reset> = [] }
+    /// The tool is missing or signed out: the provider is not shown.
+    Absent
+    /// Anything else (network, format): the last good reading stays.
+    Failed
+}
+
+pub fn from_limits(move limits: Vec<Limit>, move resets: Vec<Reset> = []) -> Reading {
+    if limits.is_empty() { .Failed } else { .Limits { limits: move limits, resets: move resets } }
+}
+
+// --- Claude ---
+
+/// Reads `claude -p /usage --output-format json`. The answer is prose with local dates and no year:
+/// `offset` is the zone's seconds east of UTC, `now` settles the year.
+pub fn read_claude(out: str, now: i64, offset: i64) -> Reading {
+    let text = try {
+        let c = std.json.Cursor.new(out)
+        c.field("result")?.as_str()?
+    } catch { std.json.Bad { .. } => return .Failed }
+    let limits: Vec<Limit> = []
+    for line in text.lines() {
+        if claude_line(line.trim(), now, offset) is .Some(l) { limits.push(l) }
+    }
+    // Signed out, `/usage` answers with the cost of the empty session and no word of a login.
+    let cost_only = text.contains("cost:") && !text.contains("subscription")
+    if limits.is_empty() && (cost_only || text.contains("/login")) { return .Absent }
+    from_limits(move limits)
+}
+
+/// `Current week (Fable): 12% used · resets Dec 26 at 6am (Europe/Paris)`
+priv fn claude_line(line: str, now: i64, offset: i64) -> Option<Limit> {
+    if !line.starts_with("Current ") { return .None }
+    let .Some((name, rest)) = cut(line[8..line.len()], ": ") else { return .None }
+    let .Some((number, tail)) = cut(rest, "% used") else { return .None }
+    let used = try { std.num.parse_f64(number.trim())? } catch { std.Malformed { .. } => return .None }
+    let session = name.starts_with("session")
+    let resets_at = match cut(tail, "resets ") {
+        .Some((_, when)) => {
+            let date = match cut(when, " (") { .Some((d, _)) => d, .None => when.clone() }
+            claude_date(date.trim(), now, offset) ?? 0
+        }
+        .None => 0
+    }
+    let label = if session {
+        "Session"
+    } else {
+        match cut(name, "(") {
+            .Some((_, inner)) => if inner.starts_with("all") { "Semaine" } else { inner.replace(")", "").replace(" only", "") }
+            .None => "Semaine"
+        }
+    }
+    .Some(Limit { label, used, resets_at, window: if session { 5 * HOUR } else { 7 * DAY } })
+}
+
+priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// `Dec 26 at 6am`, `Dec 25 at 2:20am`, or a bare `2:20am` for the next time the clock shows it.
+pub fn claude_date(s: str, now: i64, offset: i64) -> Option<i64> {
+    let local = now + offset
+    match cut(s, " at ") {
+        .None => {
+            let .Some(clock) = clock_time(s) else { return .None }
+            let at = local - local % DAY + clock
+            .Some((if at <= local { at + DAY } else { at }) - offset)
+        }
+        .Some((day_text, clock_text)) => {
+            let .Some(clock) = clock_time(clock_text) else { return .None }
+            let .Some((month_name, day)) = cut(day_text, " ") else { return .None }
+            if month_name.len() < 3 { return .None }
+            let m = try { MONTHS.find(month_name[0..3])? / 3 + 1 } catch { NotFound => return .None }
+            let d = try { std.num.parse_u64(day)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            let year = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000_000 }, offset).date.year
+            // The year is the one that puts the reset nearest to now.
+            let best: Option<i64> = .None
+            for y in (year - 1)..(year + 2) {
+                let .Some(at) = civil(y, m, d) else { continue }
+                let t = at + clock - offset
+                let nearer = match best { .Some(b) => (t - now).abs() < (b - now).abs(), .None => true }
+                if nearer { best = .Some(t) }
+            }
+            best
+        }
+    }
+}
+
+/// Midnight UTC of a date, or nothing when the month has no such day.
+priv fn civil(year: i32, month: u64, day: u64) -> Option<i64> {
+    if month > 12 || day > 31 { return .None }
+    let .Some(m) = std.time.Month.check(month.to_u8()) else { return .None }
+    let .Some(d) = std.time.Day.check(day.to_u8()) else { return .None }
+    try { .Some(std.time.days_from_civil(std.time.date(year, m, d)?) * DAY) } catch { std.Malformed { .. } => .None }
+}
+
+/// Seconds since midnight for `6am`, `2:20am`, `12pm`.
+priv fn clock_time(s: str) -> Option<i64> {
+    let pm = s.ends_with("pm")
+    if !pm && !s.ends_with("am") { return .None }
+    let digits = s[0..s.len() - 2]
+    let (h_text, m_text) = cut(digits, ":") ?? (digits.clone(), "0")
+    let h = try { std.num.parse_i64(h_text.trim())? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let m = try { std.num.parse_i64(m_text)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if h < 1 || h > 12 || m < 0 || m > 59 { return .None }
+    .Some((h % 12 + (if pm { 12 } else { 0 })) * HOUR + m * MINUTE)
+}
+
+/// `s` around the first `sep`.
+priv fn cut(s: str, sep: str) -> Option<(str, str)> {
+    let at = try { s.find(sep)? } catch { NotFound => return .None }
+    .Some((s[0..at].clone(), s[at + sep.len()..s.len()].clone()))
+}
+
+// --- Antigravity ---
+
+/// Reads `agy usage --json`. The Claude and GPT quota only shows once it is used.
+pub fn read_antigravity(out: str) -> Reading {
+    let limits: Vec<Limit> = []
+    try { antigravity_limits(out, mut limits)? } catch {
+        std.json.Bad { .. } => return if signed_out(out) { .Absent } else { .Failed }
+    }
+    from_limits(move limits)
+}
+
+pub fn signed_out(text: str) -> bool {
+    text.contains("not logged in") || text.contains("Not logged in") || text.contains("Select login method")
+}
+
+priv fn antigravity_limits(out: str, mut limits: Vec<Limit>) fails { std.json.Bad } {
+    let groups = std.json.Cursor.new(out).field("command")?.field("data")?.field("groups")?
+    while groups.next_elem()? is .Some(group) {
+        let buckets = group.field("buckets")?
+        while buckets.next_elem()? is .Some(b) {
+            let id = b.field("id")?.as_str()?
+            let used = std.num.clamp(100.0 * (1.0 - b.field("remaining_fraction")?.as_f64()?), 0.0, 100.0)
+            let third_party = id.starts_with("3p")
+            if third_party && used <= 0.0 { continue }
+            let session = b.field("window")?.as_str()? == "5h"
+            let resets_at = match b.opt_field("reset_time")? {
+                .Some(t) => {
+                    let text = t.as_str()?
+                    try { std.time.parse_rfc3339(text)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 }
+                }
+                .None => 0
+            }
+            let label = match (third_party, session) {
+                (false, true) => "Session"
+                (false, false) => "Semaine"
+                (true, true) => "Claude/GPT session"
+                (true, false) => "Claude/GPT semaine"
+            }
+            limits.push(Limit { label, used, resets_at, window: if session { 5 * HOUR } else { 7 * DAY } })
+        }
+    }
+    limits.sort_by() { a, b => a.window.cmp(b.window) }
+}
+
+// --- Codex ---
+
+/// What became of a reset the person chose to use.
+@derive(std.Json, std.Eq, Copy)
+pub enum Outcome {
+    Done
+    /// Every limit is already at zero: the reset is kept.
+    Nothing
+    NoneLeft
+    /// No clear answer. Trying again with the same key cannot use a second reset.
+    Unsure
+}
+
+/// Reads the `account/rateLimitResetCredit/consume` answer.
+pub fn read_codex_reset(out: str) -> Outcome {
+    for line in out.lines() {
+        let outcome = try {
+            let c = std.json.Cursor.new(line)
+            let .Some(id) = c.opt_field("id")? else { continue }
+            if id.as_i64()? != 2 { continue }
+            c.field("result")?.field("outcome")?.as_str()?
+        } catch { std.json.Bad { .. } => continue }
+        if outcome == "reset" || outcome == "alreadyRedeemed" { return .Done }
+        if outcome == "nothingToReset" { return .Nothing }
+        if outcome == "noCredit" { return .NoneLeft }
+    }
+    .Unsure
+}
+
+/// Reads the `account/rateLimits/read` answer among the lines `codex app-server` prints.
+pub fn read_codex(out: str) -> Reading {
+    for line in out.lines() {
+        let answer = try { codex_answer(line)? } catch { std.json.Bad { .. } => continue }
+        if answer is .Some(r) { return r }
+    }
+    .Failed
+}
+
+priv fn codex_answer(line: str) -> Option<Reading> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    let .Some(id) = c.opt_field("id")? else { return .None }
+    if id.as_i64()? != 2 { return .None }
+    if c.opt_field("error")? is .Some(err) {
+        let m = err.field("message")?.as_str()?
+        let auth = m.contains("401") || m.contains("auth") || m.contains("token") || m.contains("log in") || m.contains("login")
+        return .Some(if auth { .Absent } else { .Failed })
+    }
+    let snapshot = c.field("result")?.field("rateLimits")?
+    let limits: Vec<Limit> = []
+    for key in ["primary", "secondary"] {
+        let .Some(w) = snapshot.opt_field(key)? else { continue }
+        let minutes = match w.opt_field("windowDurationMins")? { .Some(m) => m.as_i64()?, .None => if key == "primary" { 300 } else { 10080 } }
+        let resets_at = match w.opt_field("resetsAt")? { .Some(t) => t.as_i64()?, .None => 0 }
+        let window = minutes * MINUTE
+        let label = if window <= 12 * HOUR { "Session" } else if window == 7 * DAY { "Semaine" } else { span(window) }
+        limits.push(Limit { label, used: w.field("usedPercent")?.as_f64()?, resets_at, window })
+    }
+    // Unreadable resets must not hide the limits.
+    let resets = try { codex_resets(c.field("result")?)? } catch { std.json.Bad { .. } => [] }
+    .Some(from_limits(move limits, move resets))
+}
+
+/// The earned resets that come with the limits. Using one clears every current Codex window.
+priv fn codex_resets(result: std.json.Cursor) -> Vec<Reset> fails { std.json.Bad } {
+    let .Some(summary) = result.opt_field("rateLimitResetCredits")? else { return [] }
+    let left = summary.field("availableCount")?.as_i64()?
+    if left <= 0 { return [] }
+    let expires_at: i64 = 0
+    if summary.opt_field("credits")? is .Some(list) {
+        let credits = list
+        while credits.next_elem()? is .Some(c) {
+            if c.field("status")?.as_str()? != "available" { continue }
+            let at = match c.opt_field("expiresAt")? { .Some(t) => t.as_i64()?, .None => 0 }
+            if at != 0 && (expires_at == 0 || at < expires_at) { expires_at = at }
+        }
+    }
+    [Reset { kind: .Full, left, expires_at, seen_at: 0 }]
+}

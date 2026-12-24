@@ -1,0 +1,112 @@
+/// Asks each provider's own command-line tool for its limits. No token is read here: the tools use
+/// their own login, and these calls cost no quota.
+namespace jauge
+
+@derive(std.Eq, Copy)
+pub enum Service { Claude, Antigravity, Codex }
+
+pub const SERVICES: [Service; 3] = [.Claude, .Antigravity, .Codex]
+
+pub fn Service.key(s: Service) -> str {
+    match s { .Claude => "claude", .Antigravity => "antigravity", .Codex => "codex" }
+}
+
+pub fn Service.title(s: Service) -> str {
+    match s { .Claude => "Claude", .Antigravity => "Antigravity", .Codex => "Codex" }
+}
+
+priv const BUDGET_NS: u64 = 30_000_000_000
+
+/// The provider's own tool, ready for its arguments; nothing when it is not installed.
+priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
+    let name = match s { .Claude => "claude", .Antigravity => "agy", .Codex => "codex" }
+    // Opened from the Finder, an app gets a PATH without the places these tools live in.
+    let dirs: Vec<str> = ["$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    let .Some(program) = locate(dirs, name) else { return .None }
+    let cmd = std.sys.command(program)
+    cmd.cwd = "/"
+    cmd.timeout_ns = BUDGET_NS
+    cmd.env = .Some(["HOME=$home", "PATH=${std.text.join(dirs, ":")}", "USER=${std.sys.Env.var("USER") ?? ""}",
+        "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}", "LANG=en_US.UTF-8", "AGY_CLI_DISABLE_AUTO_UPDATE=true"])
+    .Some(move cmd)
+}
+
+pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let .Some(found) = tool(s, home) else { return .Absent }
+    let cmd = found
+    match s {
+        .Claude => {
+            for a in ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config"] {
+                std.sys.arg(mut cmd, a)
+            }
+            let .Some(out) = output(cmd) else { return .Failed }
+            let now = std.sys.Clock.wall()
+            let offset = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => return .Failed }
+            let secs = now.ns / 1_000_000_000
+            match read_claude(out, secs, offset) {
+                .Limits { limits, .. } => from_limits(limits.clone(), desktop_resets(home, secs))
+                other => other.clone()
+            }
+        }
+        .Antigravity => {
+            std.sys.arg(mut cmd, "usage")
+            std.sys.arg(mut cmd, "--json")
+            let .Some(out) = output(cmd) else { return .Failed }
+            read_antigravity(out)
+        }
+        .Codex => {
+            let answer = try { ask_codex(cmd, "\"method\":\"account/rateLimits/read\"")? } catch { std.sys.IoError { .. } => return .Failed }
+            read_codex(answer)
+        }
+    }
+}
+
+/// Uses one earned Codex reset. `key` names this attempt: sent again, it cannot use a second one.
+pub fn use_codex_reset(key: str) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let .Some(cmd) = tool(.Codex, std.sys.Env.var("HOME") ?? "/") else { return .Unsure }
+    let request = "\"method\":\"account/rateLimitResetCredit/consume\",\"params\":{\"idempotencyKey\":${std.json.encode(key)}}"
+    let answer = try { ask_codex(cmd, request)? } catch { std.sys.IoError { .. } => return .Unsure }
+    read_codex_reset(answer)
+}
+
+priv fn locate(dirs: [str], tool: str) -> Option<str> needs { std.sys.Fs } {
+    for i in 0..dirs.len {
+        let path = "${dirs[i]}/$tool"
+        if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } { return .Some(path) }
+    }
+    .None
+}
+
+/// Everything `cmd` prints, whatever its exit code: a signed-out tool often explains itself there.
+priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    try {
+        let o = std.sys.Process.run_status(cmd)?
+        .Some(if o.stdout.trim().is_empty() { o.stderr } else { o.stdout })
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Everything `codex app-server` prints up to its answer to `request`, a method and its params. It
+/// only answers while its stdin is open, so this talks to it line by line.
+priv fn ask_codex(found: std.sys.Command, request: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = found.clone()
+    std.sys.arg(mut cmd, "app-server")
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    defer child.abort()
+    child.write_all("""
+        {"id":1,"method":"initialize","params":{"clientInfo":{"name":"jauge","title":"Jauge","version":"0.1.0"}}}
+        {"method":"initialized"}
+        {"id":2,$request}
+
+        """)?
+    let seen = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + BUDGET_NS
+    while std.sys.Clock.now() < deadline {
+        if child.read_stdout_within(mut seen, deadline - std.sys.Clock.now())? == 0 { break }
+        let text = try { seen.to_str()? } catch { std.Malformed { .. } => continue }
+        if text.contains("\"id\":2") && text.ends_with("\n") { return text }
+    }
+    ""
+}

@@ -1,0 +1,398 @@
+/// The notch: one black shape welded to the right edge of the screen. Closed, it holds a tiny gauge
+/// per provider; open, the same shape has grown into the full panel. Two springs drive its outline
+/// and everything else follows from them, so any reversal midway stays smooth.
+namespace jauge
+
+@derive(Eq, Copy) pub enum Win { Notch }
+
+@derive(Eq, Copy)
+pub enum Msg {
+    /// The native side has events waiting.
+    Edge
+    /// Time to read the limits again.
+    Refresh
+    /// Time to move the countdowns.
+    Minute
+    /// The button beside the resets of provider `i`.
+    UseReset { i: u64 }
+    /// The answer to the question that button asks.
+    ConfirmReset { i: u64 }
+    KeepReset { i: u64 }
+    Quit
+}
+
+/// Where using a reset stands. Only `ConfirmReset` leads to `Running`.
+@derive(Eq, Copy)
+pub enum Step {
+    Idle
+    Asking
+    Running
+    /// Claude's own dialog is open in the terminal and asks there.
+    Elsewhere
+    Told { outcome: Outcome }
+}
+
+pub struct Provider {
+    service: Service
+    limits: Vec<Limit> = []
+    resets: Vec<Reset> = []
+    step: Step = Step.Idle
+    /// Names the reset being used until its outcome is known, so that a retry cannot use another.
+    attempt: str = ""
+    /// How many resets there were when that attempt began.
+    held: i64 = 0
+    /// When the question was asked, on the monotonic clock.
+    asked_at: u64 = 0
+    /// The read under way began before a reset was used, so its answer is out of date.
+    outdated: bool = false
+    logo: ui.ImageId = ui.ImageId.none()
+    /// When this provider last answered, and when it last gave limits; `0` before the first time.
+    answered_at: i64 = 0
+    read_at: i64 = 0
+}
+
+pub struct State {
+    open: bool = false
+    now: i64 = 0
+    providers: Vec<Provider> = []
+    events_fd: i32 = -1
+}
+
+// --- Sizes, in points ---
+
+/// The transparent window everything is drawn in. It never moves nor resizes, so nothing flickers.
+pub const WIN_W: f32 = 290.0
+pub const WIN_H: f32 = 800.0
+pub const REST_W: f32 = 12.0
+pub const OPEN_W: f32 = 262.0
+
+priv const PAD: f32 = 18.0
+priv const INNER_W: f32 = 226.0
+priv const GAUGE_H: f32 = 24.0
+priv const GAUGE_GAP: f32 = 6.0
+priv const HEAD_H: f32 = 28.0
+priv const ROW_H: f32 = 50.0
+priv const RESET_H: f32 = 40.0
+priv const SECTION_GAP: f32 = 8.0
+priv const FOOT_H: f32 = 22.0
+priv const EMPTY_H: f32 = 34.0
+
+/// Height of the closed notch around `n` gauges.
+pub fn rest_height(n: u64) -> f32 {
+    let k = std.num.max(n, 1).to_f32()
+    k * GAUGE_H + (k - 1.0) * GAUGE_GAP + 26.0
+}
+
+/// Height of the open panel: it hugs what it shows.
+pub fn open_height(s: State) -> f32 {
+    let h = 2.0 * PAD - 4.0 + FOOT_H
+    let n: u64 = 0
+    for p in s.providers {
+        if p.limits.is_empty() { continue }
+        if n > 0 { h += SECTION_GAP }
+        h += HEAD_H + p.limits.len().to_f32() * ROW_H + reset_lines(p).to_f32() * RESET_H
+        n += 1
+    }
+    if n == 0 { h + EMPTY_H } else { h }
+}
+
+/// One line per kind of reset. The last one stays while it still has something to say.
+pub fn reset_lines(p: Provider) -> u64 {
+    if p.resets.is_empty() && p.step != .Idle { 1 } else { p.resets.len() }
+}
+
+pub fn reset_count(p: Provider) -> i64 {
+    let n: i64 = 0
+    for r in p.resets { n += r.left }
+    n
+}
+
+/// Whether a click at `now` answers the question: one that follows at once is a double click on the
+/// button that asked it.
+pub fn answerable(p: Provider, now: u64) -> bool { p.step == .Asking && now - p.asked_at >= 600_000_000 }
+
+pub fn shown(s: State) -> u64 {
+    let n: u64 = 0
+    for p in s.providers { if !p.limits.is_empty() { n += 1 } }
+    n
+}
+
+// --- Motion ---
+
+// After CodeNotch's `NotchMotion` (MIT): the outline unfolds with a little overshoot, the content
+// lands sooner and calmer, and closing is quicker than opening and never bounces.
+priv const UNFOLD_W: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.50, bounce: 0.24 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.0 } }
+priv const UNFOLD_H: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.60, bounce: 0.26 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.0 } }
+priv const CONTENT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.46, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
+priv const READING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.9, bounce: 0.1 }, exit: ui.motion.Spring { duration: 0.9, bounce: 0.1 } }
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// How present the `i`th line is: lines start one after the other, once the shape has made room.
+priv fn arrive(mut v: ui.View<Msg>, open: bool, grown: f32, i: u64) -> f32 {
+    let starts = 0.30 + std.num.min(i, 7).to_f32() * 0.085
+    v.spring("line$i", if open && grown >= starts { 1.0 } else { 0.0 }, CONTENT)
+}
+
+// --- Ink ---
+
+priv const BLACK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
+priv fn white(a: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, a) }
+
+priv fn tone_ink(t: Tone) -> ui.Color {
+    match t { .Calm => white(0.94), .Warn => ui.Color.srgb(255, 159, 10, 1.0), .Hot => ui.Color.srgb(255, 90, 79, 1.0) }
+}
+
+priv fn text_style(mut v: ui.View<Msg>, pt: f32, face: u8, ink: ui.Color, align: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: pt, face, explicit_face: true, align } })
+}
+
+// --- Drawing ---
+
+pub fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
+    let target: f32 = if s.open { 1.0 } else { 0.0 }
+    let grow_w = v.spring("w", target, UNFOLD_W)
+    let grow_h = v.spring("h", target, UNFOLD_H)
+    let count = shown(s)
+    let rest_h = v.spring("rest_h", rest_height(count), READING)
+    let full_h = v.spring("full_h", open_height(s), READING)
+
+    let w = mix(REST_W, OPEN_W, grow_w)
+    let h = mix(rest_h, full_h, grow_h)
+    let corner = mix(6.0, 24.0, ui.clamp01(grow_w))
+    let flare_w = mix(6.0, 20.0, ui.clamp01(grow_w))
+    let flare_h = mix(12.0, 22.0, ui.clamp01(grow_h))
+
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        let top = (WIN_H - h) / 2.0
+        v.canvas("flares", ui.Size { w: WIN_W, h: WIN_H }) { mut c, _t =>
+            flare(mut c, top, -1.0, flare_w, flare_h)
+            flare(mut c, top + h, 1.0, flare_w, flare_h)
+        }
+        v.row("edge", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+            let body = v.style(ui.Style { bg: .Some(BLACK), radii: .Some(ui.CornerRadii { tl: corner, bl: corner }), clip_children: true })
+            v.stack("body", ui.Box { w: .Fixed(w), h: .Fixed(h), style: body }) { mut v =>
+                if grow_w < 0.6 { rest(mut v, s, 1.0 - ui.clamp01(grow_w * 3.0), h) }
+                if s.open || grow_w > 0.01 { panel(mut v, s, grow_w, w, h) }
+            }
+        }
+    }
+}
+
+/// The curve that melts the shape into the bezel, above (`side` -1) or below (`side` 1) the body: a
+/// quarter of an ellipse scooped out of a black corner.
+priv fn flare(mut c: ui.canvas.Ctx, y: f32, side: f32, w: f32, h: f32) {
+    // The fan turns around a point inside the body, so no seam shows where the two meet.
+    let tip = ui.canvas.Pt { x: WIN_W, y: y - 2.0 * side }
+    let steps: u64 = 24
+    for i in 0..steps {
+        let a0 = i.to_f32() / steps.to_f32() * 1.5707964
+        let a1 = (i + 1).to_f32() / steps.to_f32() * 1.5707964
+        c.tri_solid(tip, on_flare(y, side, w, h, a0), on_flare(y, side, w, h, a1), BLACK, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+priv fn on_flare(y: f32, side: f32, w: f32, h: f32, a: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt { x: WIN_W - w + w * std.f32.sin(a), y: y + side * h * (1.0 - std.f32.cos(a)) }
+}
+
+/// Closed: one short vertical gauge per provider, filled from the bottom.
+priv fn rest(mut v: ui.View<Msg>, s: State, alpha: f32, h: f32) {
+    let fade = v.style(ui.Style { opacity: alpha })
+    v.col("rest", ui.Box { w: .Fixed(REST_W), h: .Fixed(h), gap: GAUGE_GAP, align: .Center, justify: .Center, style: fade }) { mut v =>
+        for i in 0..s.providers.len() {
+            let .Some(p) = lead(s.providers[i].limits, s.now) else { continue }
+            let level = v.spring("rest$i", (p.used / 100.0).to_f32(), READING)
+            v.col_ix(i, ui.Box { w: .Fixed(3.0), h: .Fixed(GAUGE_H) }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 3.0, GAUGE_H), fill: white(0.10), radius: 1.5 })
+                let fill = std.num.max(ui.clamp01(level) * GAUGE_H, 3.0)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, GAUGE_H - fill, 3.0, fill), fill: tone_ink(p.tone), radius: 1.5 })
+            }
+        }
+    }
+}
+
+/// Open: every limit of every provider. Laid out at its final size from the start; the growing
+/// shape uncovers it.
+priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32, w: f32, h: f32) {
+    let full = open_height(s)
+    let _ = (w, h)
+    v.col("panel", ui.Box { w: .Fixed(OPEN_W), h: .Fixed(full), pad: ui.Insets { left: PAD, right: PAD, top: PAD - 4.0, bottom: PAD } }) { mut v =>
+        let line: u64 = 0
+        let any = false
+        for i in 0..s.providers.len() {
+            let p = s.providers[i]
+            if p.limits.is_empty() { continue }
+            if any { v.rect("gap$i", ui.Box { w: .Fill, h: .Fixed(SECTION_GAP) }) }
+            any = true
+            head(mut v, i, p, arrive(mut v, s.open, grown, line))
+            line += 1
+            for j in 0..p.limits.len() {
+                row(mut v, i * 100 + j, p.limits[j], s.now, arrive(mut v, s.open, grown, line))
+                line += 1
+            }
+            for j in 0..reset_lines(p) {
+                reset_row(mut v, i, j, p, s.now, arrive(mut v, s.open, grown, line))
+                line += 1
+            }
+        }
+        if !any { nothing(mut v, s, arrive(mut v, s.open, grown, 0)) }
+        foot(mut v, s, arrive(mut v, s.open, grown, line))
+    }
+}
+
+priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
+    let fade = v.style(ui.Style { opacity: seen })
+    let title = text_style(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.96), .Left)
+    v.row_ix(1000 + i, ui.Box { h: .Fixed(HEAD_H), gap: 7.0, align: .Center, style: fade }) { mut v =>
+        if !p.logo.is_none() { v.image("logo", ui.Size { w: 14.0, h: 14.0 }, p.logo) }
+        v.text("title", p.service.title(), title)
+    }
+}
+
+priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, now: i64, seen: f32) {
+    let p = pace(l, now)
+    let fade = v.style(ui.Style { opacity: seen })
+    let name = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
+    let value = text_style(mut v, 12.0, ui.FACE_SEMIBOLD, white(0.96), .Right)
+    let calm = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.52), .Left)
+    let loud = text_style(mut v, 11.0, ui.FACE_MEDIUM, tone_ink(p.tone), .Left)
+    let reset = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.42), .Right)
+    v.col_ix(i, ui.Box { h: .Fixed(ROW_H), style: fade }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(16.0), align: .Center }) { mut v =>
+            v.text_box("name", l.label, .Fill, .Hug, name)
+            v.text("value", percent(p.used), value)
+        }
+        bar(mut v, p, seen)
+        v.row("bottom", ui.Box { h: .Fixed(15.0), align: .Center }) { mut v =>
+            v.text_box("note", note(p), .Fill, .Hug, if p.tone == .Calm { calm } else { loud })
+            v.text("reset", reset_note(l, now), reset)
+        }
+    }
+}
+
+/// Resets in reserve, when they expire, and the way to use one. The question and its answer take
+/// the place of the line, so nothing moves.
+priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, now: i64, seen: f32) {
+    let r = p.resets.get_cloned(j) ?? Reset { kind: .Full, left: 0, expires_at: 0, seen_at: 0 }
+    // One question at a time, on the provider's first line.
+    let step: Step = if j == 0 { p.step } else { .Idle }
+    let soon = r.expires_at != 0 && r.expires_at - now < DAY
+    let (first, second) = match step {
+        .Idle => (reset_title(r), reset_expiry(r, now))
+        .Asking => ("Utiliser 1 reset ?", "C'est définitif")
+        .Running => ("Reset en cours…", "")
+        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(r) }, "Confirme dans le Terminal")
+        .Told { outcome } => outcome_text(outcome)
+    }
+    let fade = v.style(ui.Style { opacity: seen })
+    let title = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
+    let under = text_style(mut v, 11.0, ui.FACE_REGULAR, if step == .Idle && soon { tone_ink(.Warn) } else { white(0.52) }, .Left)
+    v.row_ix(2000 + i * 100 + j, ui.Box { h: .Fixed(RESET_H), gap: 6.0, align: .Center, style: fade }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.text("first", first, title)
+            if !second.is_empty() { v.text("second", second, under) }
+        }
+        match step {
+            .Asking => {
+                // "Non" takes the place of the button just pressed.
+                pill(mut v, "confirm", "Oui", true, .ConfirmReset { i })
+                pill(mut v, "keep", "Non", false, .KeepReset { i })
+            }
+            .Idle => pill(mut v, "use", "Utiliser", false, .UseReset { i })
+            .Told { outcome } => if outcome == .Unsure { pill(mut v, "again", "Réessayer", false, .UseReset { i }) }
+            _ => {}
+        }
+    }
+}
+
+priv fn pill(mut v: ui.View<Msg>, key: str, label: str, strong: bool, move msg: Msg) {
+    let look = v.style(ui.Style {
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 4.0, bottom: 4.0 }
+        corners: .Capsule
+        bg: .Some(white(if strong { 0.92 } else { 0.08 }))
+        hover_bg: .Some(white(if strong { 1.0 } else { 0.18 }))
+        color: .Some(if strong { BLACK } else { white(0.9) })
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    })
+    v.button_styled(key, label, look, move msg)
+}
+
+/// `1 reset complet`, `2 resets semaine`.
+pub fn reset_title(r: Reset) -> str {
+    let many = if r.left > 1 { "s" } else { "" }
+    let what = match r.kind { .Session => "session", .Week => "semaine", .Fable => "Fable", .Full => "complet$many" }
+    "${r.left} reset$many $what"
+}
+
+pub fn reset_expiry(r: Reset, now: i64) -> str {
+    if r.expires_at == 0 { "En réserve" } else { "Expire dans ${span(r.expires_at - now)}" }
+}
+
+priv fn outcome_text(o: Outcome) -> (str, str) {
+    match o {
+        .Done => ("Limites remises à zéro", "")
+        .Nothing => ("Rien à remettre à zéro", "Ton reset est gardé")
+        .NoneLeft => ("Plus de reset disponible", "")
+        .Unsure => ("Pas de confirmation", "Réessaie sans risque")
+    }
+}
+
+/// Used so far, the room left before the even pace, and a tick where the even pace stands.
+priv fn bar(mut v: ui.View<Msg>, p: Pace, seen: f32) {
+    let used = v.spring("used", (p.used / 100.0).to_f32(), READING)
+    v.col("bar", ui.Box { h: .Fixed(12.0) }) { mut v =>
+        let y: f32 = 4.0
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, INNER_W, 4.0), fill: white(0.05), radius: 2.0 })
+        // The fill runs out from the left as its line arrives.
+        let fill = ui.clamp01(used) * INNER_W * seen
+        if p.elapsed is .Some(share) {
+            let even = share.to_f32() * INNER_W * seen
+            if even > fill { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, even, 4.0), fill: white(0.10), radius: 2.0 }) }
+        }
+        if used > 0.0 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, std.num.max(fill, 4.0), 4.0), fill: tone_ink(p.tone), radius: 2.0 })
+        }
+        if p.elapsed is .Some(share) {
+            let x = std.num.clamp(share.to_f32() * INNER_W * seen - 1.0, 0.0, INNER_W - 2.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.5, y - 2.0, 5.0, 8.0), fill: BLACK, radius: 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - 2.0, 2.0, 8.0), fill: white(0.8), radius: 1.0 })
+        }
+    }
+}
+
+priv fn nothing(mut v: ui.View<Msg>, s: State, seen: f32) {
+    let waiting = false
+    for p in s.providers { if p.answered_at == 0 { waiting = true } }
+    let fade = v.style(ui.Style { opacity: seen })
+    let t = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
+    v.row("empty", ui.Box { h: .Fixed(EMPTY_H), align: .Center, style: fade }) { mut v =>
+        v.text("empty-text", if waiting { "Lecture des limites…" } else { "Aucun abonnement connecté" }, t)
+    }
+}
+
+/// The age of what is shown. Claude's resets can be older than its limits: Claude Desktop's answer
+/// only moves while its usage page is refreshed.
+pub fn freshness(s: State) -> str {
+    let oldest: i64 = 0
+    let seen: i64 = 0
+    for p in s.providers {
+        if p.limits.is_empty() { continue }
+        if oldest == 0 || p.read_at < oldest { oldest = p.read_at }
+        for r in p.resets { if r.seen_at != 0 && (seen == 0 || r.seen_at < seen) { seen = r.seen_at } }
+    }
+    if oldest == 0 { return "" }
+    let when = if s.now - oldest < MINUTE { "À jour" } else { "Il y a ${span(s.now - oldest)}" }
+    if seen != 0 && s.now - seen > HOUR { "$when · resets il y a ${span(s.now - seen)}" } else { when }
+}
+
+priv fn foot(mut v: ui.View<Msg>, s: State, seen: f32) {
+    let fade = v.style(ui.Style { opacity: seen })
+    let dim = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.34), .Left)
+    let quit = v.style(ui.Style { color: .Some(white(0.34)), hover_color: .Some(white(0.9)), font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true } })
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .End, style: fade }) { mut v =>
+        v.text_box("when", freshness(s), .Fill, .Hug, dim)
+        v.text("quit", "Quitter", quit)
+        v.on_click(.Quit)
+    }
+}
