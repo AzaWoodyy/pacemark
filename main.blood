@@ -8,6 +8,8 @@ priv const STEADY_S: i64 = 900
 priv const ABSENT_S: i64 = 3600
 /// Longer than the lines take to fade when the notch closes.
 priv const FADE_NS: i64 = 400_000_000
+/// Claude Desktop's own Settings > Usage page, where its resets are.
+priv const CLAUDE_USAGE: str = "claude://claude.ai/settings/usage"
 /// Opening the notch reads again when the numbers are older than this.
 priv const FRESH_S: i64 = 60
 
@@ -62,9 +64,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { Edge, std.sy
         .Minute => {}
         .Faded => forget(mut s)
         .UseReset { i } => {
-            // Claude Code has its own dialog for this and no other way in: it asks there.
+            // Only Claude itself uses one, from a page that asks first.
             if s.providers[i].service == .Claude {
-                s.providers[i].step = if Edge.open("limit-reset.command") == 1 { .Elsewhere } else { .Told { outcome: .Unsure } }
+                s.providers[i].step = if Edge.open(CLAUDE_USAGE) == 1 { .Elsewhere } else { .Told { outcome: .Unsure } }
             } else {
                 s.providers[i].step = .Asking
                 s.providers[i].asked_at = std.sys.Clock.now()

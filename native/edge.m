@@ -234,10 +234,9 @@ int32_t pacemark_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
     }
 }
 
-// Opens a file of the app's bundle the way the Finder would. Returns 1 when it could.
-int32_t pacemark_edge_open(const uint8_t *name, size_t len) {
-    NSString *file = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
-    NSURL *url = [NSBundle.mainBundle URLForResource:file withExtension:nil];
+// Opens a link in the app it belongs to. Returns 1 when there is one.
+int32_t pacemark_edge_open(const uint8_t *link, size_t len) {
+    NSURL *url = [NSURL URLWithString:[[NSString alloc] initWithBytes:link length:len encoding:NSUTF8StringEncoding]];
     return url && [NSWorkspace.sharedWorkspace openURL:url];
 }
 

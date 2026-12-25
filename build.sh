@@ -6,7 +6,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 app=build/Pacemark.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp limit-reset.command assets/AppIcon.icns "$app/Contents/Resources/"
+cp assets/AppIcon.icns "$app/Contents/Resources/"
 blood build --opt s --lto full -o "$app/Contents/MacOS/pacemark"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

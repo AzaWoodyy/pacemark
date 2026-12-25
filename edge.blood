@@ -24,8 +24,8 @@ pub extern service Edge {
     /// Starts `pacemark ARGS` in the background; what it prints raises `EDGE_DATA + slot`. `1` once
     /// started, `0` while the slot is still busy.
     fn run(slot: u64, args: [u8]) -> i32 = "pacemark_edge_run"
-    /// Opens a file of the app's bundle; `1` when it could.
-    fn open(name: [u8]) -> i32 = "pacemark_edge_open"
+    /// Opens a link in the app it belongs to; `1` when there is one.
+    fn open(link: [u8]) -> i32 = "pacemark_edge_open"
     fn take(slot: u64, mut into: [u8]) -> u64 = "pacemark_edge_take"
 }
 

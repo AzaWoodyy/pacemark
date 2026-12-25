@@ -29,7 +29,7 @@ pub enum Step {
     Idle
     Asking
     Running
-    /// Claude's own dialog is open in the terminal and asks there.
+    /// Claude Desktop shows its own page and asks there.
     Elsewhere
     Told { outcome: Outcome }
 }
@@ -300,7 +300,7 @@ priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, lang: Lang, 
         .Idle => (reset_title(lang, r), reset_expiry(lang, r, now))
         .Asking => (lang.say("Use 1 reset?", "Utiliser 1 reset ?"), lang.say("This is final", "C'est définitif"))
         .Running => (lang.say("Resetting…", "Reset en cours…"), "")
-        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(lang, r) }, lang.say("Confirm in Terminal", "Confirme dans le Terminal"))
+        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(lang, r) }, lang.say("Continue in Claude", "Continue dans Claude"))
         .Told { outcome } => outcome_text(lang, outcome)
     }
     let fade = v.style(ui.Style { opacity: seen })

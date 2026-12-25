@@ -53,8 +53,8 @@ Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 ## Using a reset
 
 - **Codex**: Pacemark asks "Yes / No", then has `codex` use one. A retry never uses a second one.
-- **Claude**: the only official way is the `/limit-reset` dialog of Claude Code. Pacemark opens it in the
-  Terminal, and it asks there.
+- **Claude**: Pacemark opens the Settings > Usage page of Claude Desktop. The reset button is there, and
+  Claude asks before it uses one.
 
 ## Develop
 
@@ -72,7 +72,6 @@ blood build pacemark.shots.main -o build/shots && build/shots DIR   # the animat
 | `usage.blood` | Reads what each tool prints |
 | `fetch.blood` | Runs the tools (`pacemark --fetch claude`) |
 | `desktop.blood` | Claude's unused resets, from Claude Desktop's cache |
-| `limit-reset.command` | Opens Claude Code's reset dialog |
 | `lang.blood` | English and French |
 | `notch.blood` | State, shape, motion, drawing |
 | `edge.blood`, `native/edge.m` | Screen edge, hover, background runs |
