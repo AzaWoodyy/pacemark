@@ -13,6 +13,7 @@ of your AI subscriptions: how much is used, and whether the pace holds until the
   runs dry before the reset, red runs dry well before it.
 - Unused limit resets are shown with their deadline, orange in the last day, and can be used from the
   notch, always after a confirmation.
+- It leaves the screen to a video in full screen, and comes back a few seconds after the pause.
 - English, or French on a French Mac.
 
 ## Install
@@ -47,7 +48,8 @@ Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
   before its end was reset: its pace then counts from there.
 - Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks when
   you open it and every 5 minutes, less often while the numbers do not move (15 minutes) or the provider
-  is absent (1 hour), and not at all while the screen sleeps or is locked.
+  is absent (1 hour), and not at all while the screen sleeps, is locked
+  or plays a video in full screen.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
   own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`; the others
   are only looked at for their address. Without Claude Desktop they are not shown; when they are old, the footer says so.
