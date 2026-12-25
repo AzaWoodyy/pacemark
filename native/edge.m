@@ -5,7 +5,10 @@
 // watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
 // leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
 // `edge.blood` says what each exported function does.
+//
+// While a video plays in full screen, the panel fades out and the sensor goes away.
 #import <AppKit/AppKit.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
@@ -15,11 +18,14 @@ enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_BACK = 3, EDGE_DATA = 16, EDGE_SLOTS
 
 static int g_pipe[2] = { -1, -1 };
 static NSPanel *g_sensor;
+// Invisible, and on every space but the full-screen ones: not being on the current space tells one.
+static NSPanel *g_desk;
 static __weak NSWindow *g_panel;
 static NSTimer *g_watch;
 static NSSize g_size, g_rest, g_body;
 static NSData *g_data[EDGE_SLOTS];
 static bool g_busy[EDGE_SLOTS];
+static bool g_hidden;
 
 static void post(uint8_t event) {
     if (g_pipe[1] >= 0) (void)!write(g_pipe[1], &event, 1);
@@ -77,8 +83,68 @@ static void open_body(void) {
     post(EDGE_ENTER);
 }
 
+// Whether an app that keeps the display awake, as players do until the pause, fills the main screen.
+static bool video_fills_screen(void) {
+    CFDictionaryRef by_pid = NULL;
+    if (IOPMCopyAssertionsByProcess(&by_pid) != kIOReturnSuccess) return false;
+    NSDictionary<NSNumber *, NSArray<NSDictionary *> *> *held = CFBridgingRelease(by_pid);
+    NSMutableSet<NSNumber *> *players = [NSMutableSet new];
+    for (NSNumber *pid in held) {
+        for (NSDictionary *a in held[pid]) {
+            NSString *type = a[(__bridge NSString *)kIOPMAssertionTypeKey];
+            if ([type isEqual:(__bridge NSString *)kIOPMAssertionTypePreventUserIdleDisplaySleep]
+                || [type isEqual:(__bridge NSString *)kIOPMAssertionTypeNoDisplaySleep]) [players addObject:pid];
+        }
+    }
+    if (!players.count) return false;
+    NSSize screen = main_screen().frame.size;
+    for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+        if (![players containsObject:w[(__bridge NSString *)kCGWindowOwnerPID]]) continue;
+        CGRect r;
+        // Beside a camera housing, a full-screen window starts below it.
+        if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)
+            && r.size.width >= screen.width && r.size.height >= screen.height - main_screen().safeAreaInsets.top - 1) return true;
+    }
+    return false;
+}
+
+static void set_hidden(bool hidden) {
+    if (g_hidden == hidden) return;
+    g_hidden = hidden;
+    if (hidden && g_watch) close_body();
+    // Not by collectionBehavior: macOS reads it once, a window already shown stays on its spaces.
+    g_panel.animator.alphaValue = hidden ? 0 : 1;
+    if (hidden) {
+        [g_sensor orderOut:nil];
+    } else {
+        [g_sensor orderFrontRegardless];
+        post(EDGE_BACK);
+    }
+}
+
+// Runs when the space changes, then every two seconds in full screen only: nothing tells when a video
+// starts. The notch waits for a few seconds without one, so that a pause to seek does not bring it back.
+static void look_for_video(bool arrived) {
+    static NSTimer *again;
+    static int without;
+    if (!g_panel) return;
+    @autoreleasepool {
+        bool full = !g_desk.onActiveSpace;
+        if (full && video_fills_screen()) {
+            without = 0;
+            set_hidden(true);
+        } else if (arrived || !full || ++without >= 3) {
+            set_hidden(false);
+        }
+        if (full == (again != nil)) return;
+        [again invalidate];
+        again = full ? [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) { (void)t; look_for_video(false); }] : nil;
+        again.tolerance = 0.5;
+    }
+}
+
 int32_t pacemark_edge_away(void) {
-    if (CGDisplayIsAsleep(CGMainDisplayID())) return 1;
+    if (g_hidden || CGDisplayIsAsleep(CGMainDisplayID())) return 1;
     @autoreleasepool {
         NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
         // The second key is not documented; without it, a locked session counts as seen.
@@ -126,6 +192,17 @@ int32_t pacemark_edge_at_login(int32_t on) {
 
 int32_t pacemark_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
+static NSPanel *clear_panel(NSRect frame) {
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:frame
+                                            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    p.releasedWhenClosed = NO;
+    p.opaque = NO;
+    p.hasShadow = NO;
+    return p;
+}
+
 int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     for (NSWindow *win in NSApp.windows) {
         if ([win isKindOfClass:NSPanel.class] && win.visible) g_panel = win;
@@ -136,13 +213,7 @@ int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     g_body = g_rest;
     g_panel.ignoresMouseEvents = YES;
 
-    g_sensor = [[NSPanel alloc] initWithContentRect:on_edge(g_rest)
-                                          styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                            backing:NSBackingStoreBuffered
-                                              defer:NO];
-    g_sensor.releasedWhenClosed = NO;
-    g_sensor.opaque = NO;
-    g_sensor.hasShadow = NO;
+    g_sensor = clear_panel(on_edge(g_rest));
     // The window server skips fully transparent windows; this sits behind the black notch anyway.
     g_sensor.backgroundColor = [NSColor colorWithWhite:0 alpha:0.02];
     g_sensor.level = g_panel.level;
@@ -152,6 +223,17 @@ int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     [g_sensor orderFrontRegardless];
     // A tracking area only reports crossings: a pointer already resting on the notch enters nothing.
     if (NSPointInRect(NSEvent.mouseLocation, g_sensor.frame)) open_body();
+    g_desk = clear_panel(NSMakeRect(0, 0, 1, 1));
+    g_desk.alphaValue = 0;
+    g_desk.ignoresMouseEvents = YES;
+    g_desk.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenNone
+        | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    [g_desk orderFrontRegardless];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+                                                                object:nil queue:NSOperationQueue.mainQueue
+                                                            usingBlock:^(NSNotification *n) { (void)n; look_for_video(true); }];
+    // The window server takes a moment to place g_desk, which until then seems to be on every space.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ look_for_video(true); });
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                     object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) { (void)n; place(); }];

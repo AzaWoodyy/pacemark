@@ -134,16 +134,26 @@ pub fn shown(s: State) -> u64 {
 // lands sooner and calmer, and closing is quicker than opening and never bounces.
 priv const UNFOLD_W: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.50, bounce: 0.24 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.0 } }
 priv const UNFOLD_H: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.60, bounce: 0.26 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.0 } }
-priv const CONTENT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.46, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
+priv const CONTENT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.46, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.12, bounce: 0.0 } }
+/// How far the shape has grown when the gauges are gone and the first line may come.
+priv const SWAP: f32 = 0.30
 priv const READING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.9, bounce: 0.1 }, exit: ui.motion.Spring { duration: 0.9, bounce: 0.1 } }
 
 priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
 /// How present the `i`th line is: lines start one after the other, once the shape has made room.
 priv fn arrive(mut v: ui.View<Msg>, open: bool, grown: f32, i: u64) -> f32 {
-    let starts = 0.30 + std.num.min(i, 7).to_f32() * 0.085
-    v.spring("line$i", if open && grown >= starts { 1.0 } else { 0.0 }, CONTENT)
+    // On the way out nothing of a line is left when the gauges come back.
+    std.num.min(v.spring("line$i", if open && has_room(grown, i) { 1.0 } else { 0.0 }, CONTENT), ui.clamp01((grown - SWAP) / 0.15))
 }
+
+/// How far out the bar of the `i`th line is. It runs out as the line arrives, and stays as long as
+/// anything of the line is seen: one that shrank on the way out would show a use that is not true.
+priv fn run_out(mut v: ui.View<Msg>, open: bool, grown: f32, i: u64, seen: f32) -> f32 {
+    v.spring("run$i", if seen > 0.0 || (open && has_room(grown, i)) { 1.0 } else { 0.0 }, CONTENT)
+}
+
+priv fn has_room(grown: f32, i: u64) -> bool { grown >= SWAP + std.num.min(i, 7).to_f32() * 0.085 }
 
 // --- Ink ---
 
@@ -183,7 +193,7 @@ pub fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
         v.row("edge", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
             let body = v.style(ui.Style { bg: .Some(BLACK), radii: .Some(ui.CornerRadii { tl: corner, bl: corner }), clip_children: true })
             v.stack("body", ui.Box { w: .Fixed(w), h: .Fixed(h), style: body }) { mut v =>
-                if grow_w < 0.6 { rest(mut v, s, 1.0 - ui.clamp01(grow_w * 3.0), h) }
+                if grow_w < 0.6 { rest(mut v, s, 1.0 - ui.clamp01(grow_w / SWAP), h) }
                 if s.open || grow_w > 0.01 { panel(mut v, s, grow_w) }
             }
         }
@@ -238,7 +248,8 @@ priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32) {
             head(mut v, i, p, arrive(mut v, s.open, grown, line))
             line += 1
             for j in 0..p.limits.len() {
-                row(mut v, i * 100 + j, p.limits[j], s.lang, s.now, arrive(mut v, s.open, grown, line))
+                let seen = arrive(mut v, s.open, grown, line)
+                row(mut v, i * 100 + j, p.limits[j], s.lang, s.now, seen, run_out(mut v, s.open, grown, line, seen))
                 line += 1
             }
             for j in 0..reset_lines(p) {
@@ -266,7 +277,7 @@ priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
     }
 }
 
-priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f32) {
+priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f32, run: f32) {
     if seen <= 0.0 { return hold(mut v, i, ROW_H) }
     let p = pace(l, now)
     let fade = v.style(ui.Style { opacity: seen })
@@ -280,7 +291,7 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
             v.text_box("name", lang.label(l.label), .Fill, .Hug, name)
             v.text("value", percent(lang, p.used), value)
         }
-        bar(mut v, p, seen)
+        bar(mut v, p, run)
         v.row("bottom", ui.Box { h: .Fixed(15.0), align: .Center }) { mut v =>
             v.text_box("note", note(lang, p), .Fill, .Hug, under)
             v.text("reset", reset_note(lang, l, now), reset)
@@ -364,22 +375,21 @@ priv fn outcome_text(lang: Lang, o: Outcome) -> (str, str) {
 }
 
 /// Used so far, the room left before the even pace, and a tick where the even pace stands.
-priv fn bar(mut v: ui.View<Msg>, p: Pace, seen: f32) {
+priv fn bar(mut v: ui.View<Msg>, p: Pace, run: f32) {
     let used = v.spring("used", (p.used / 100.0).to_f32(), READING)
     v.col("bar", ui.Box { h: .Fixed(12.0) }) { mut v =>
         let y: f32 = 4.0
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, INNER_W, 4.0), fill: white(0.05), radius: 2.0 })
-        // The fill runs out from the left as its line arrives.
-        let fill = ui.clamp01(used) * INNER_W * seen
+        let fill = std.num.max(ui.clamp01(used) * INNER_W, 4.0) * run
         if p.elapsed is .Some(share) {
-            let even = share.to_f32() * INNER_W * seen
+            let even = share.to_f32() * INNER_W * run
             if even > fill { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, even, 4.0), fill: white(0.10), radius: 2.0 }) }
         }
         if used > 0.0 {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, std.num.max(fill, 4.0), 4.0), fill: tone_ink(p.tone), radius: 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, fill, 4.0), fill: tone_ink(p.tone), radius: 2.0 })
         }
         if p.elapsed is .Some(share) {
-            let x = std.num.clamp(share.to_f32() * INNER_W * seen - 1.0, 0.0, INNER_W - 2.0)
+            let x = std.num.clamp(share.to_f32() * INNER_W * run - 1.0, 0.0, INNER_W - 2.0)
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.5, y - 2.0, 5.0, 8.0), fill: BLACK, radius: 2.0 })
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - 2.0, 2.0, 8.0), fill: white(0.8), radius: 1.0 })
         }

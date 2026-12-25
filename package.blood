@@ -14,7 +14,7 @@ Package {
         macos: Link {
             c_sources: ["native/edge.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "ServiceManagement"]
+            frameworks: ["AppKit", "IOKit", "ServiceManagement"]
         }
     }
 }

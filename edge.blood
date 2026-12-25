@@ -10,7 +10,8 @@ pub extern service Edge {
     fn y(h: f64) -> f64 = "pacemark_edge_y"
     /// `1` when the system asks for less motion.
     fn still() -> i32 = "pacemark_edge_still"
-    /// `1` when nobody can see the notch: display asleep, session locked or in the background.
+    /// `1` when nobody can see the notch: display asleep, session locked or in the background, or a
+    /// video in full screen.
     fn away() -> i32 = "pacemark_edge_away"
     /// `1` when the Mac speaks French.
     fn french() -> i32 = "pacemark_edge_french"
