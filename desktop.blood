@@ -35,7 +35,7 @@ pub struct Look { resets: Vec<Reset> = [], mark: str = "" }
 /// An entry is named after its URL, so a file judged once stays judged until it is written again.
 /// `mark` is `account:when:name`, from the last look: only that entry and what was written since are
 /// opened, since opening is nearly all the cost of a look.
-pub fn desktop_resets(home: str, now: i64, mark: str = "") -> Look needs { std.sys.Fs } {
+pub fn desktop_resets(home: str, now: i64, mark: str) -> Look needs { std.sys.Fs } {
     let account = try {
         let text = std.sys.Fs.read_text("$home/.claude.json")?
         std.json.Cursor.new(text).field("oauthAccount")?.field("organizationUuid")?.as_str()?
@@ -87,7 +87,7 @@ priv fn cached_answer(path: str, account: str) -> Option<str> needs { std.sys.Fs
 
 /// Whether an entry's key names the resets request of `account` on claude.ai.
 priv fn is_reset_answer(head: [u8], account: str) -> bool {
-    if account.is_empty() || head.len <= HEADER || std.bytes.load_u64_le(head, 0) != ENTRY_MAGIC { return false }
+    if head.len <= HEADER || std.bytes.load_u64_le(head, 0) != ENTRY_MAGIC { return false }
     let n = std.bytes.load_u32_le(head, 12).to_u64()
     if n > head.len - HEADER { return false }
     let key = try { std.text.from_utf8_slice(head[HEADER..HEADER + n])? } catch { std.Malformed { .. } => return false }

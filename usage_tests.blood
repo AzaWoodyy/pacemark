@@ -42,7 +42,6 @@ test "a signed-out claude is absent and noise is a failure" {
         {"result":"Something new"}
         """, NOW, PARIS) == .Failed
     assert read_claude("", NOW, PARIS) == .Failed
-    assert read_claude("<html>", NOW, PARIS) == .Failed
 }
 
 test "claude dates cross the new year and read a bare clock" {

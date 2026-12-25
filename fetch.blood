@@ -41,7 +41,7 @@ priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.E
 }
 
 /// `mark` is what the last reading gave, for a source that can start from there.
-pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+pub fn fetch(s: Service, mark: str) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let .Some(cmd) = tool(s, home) else { return .Absent }
     match s {
