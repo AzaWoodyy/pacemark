@@ -60,8 +60,7 @@ pub fn pace(l: Limit, now: i64) -> Pace {
 }
 
 /// `49 min`, `12h 33m`, `3d 12h`; in French `49 min`, `12 h 33`, `3 j 12 h`.
-pub fn span(l: Lang, secs: i64) -> str {
-    let s = std.num.max(secs, 0)
+pub fn span(l: Lang, s: i64) -> str {
     if s < MINUTE { return "1 min" }
     if s < HOUR { return "${s / MINUTE} min" }
     if s < DAY {
@@ -79,7 +78,7 @@ pub fn note(l: Lang, p: Pace) -> str {
     if p.used >= 100.0 { return l.say("Limit reached", "Limite atteinte") }
     if p.used <= 0.0 { return l.say("Not started", "Pas entamée") }
     if p.dry_in is .Some(dry) { return l.say("Runs dry in ${span(l, dry)}", "À sec dans ${span(l, dry)}") }
-    if p.elapsed is .None || p.projected == p.used { return l.say("Just started", "Vient de commencer") }
+    if p.projected == p.used { return l.say("Just started", "Vient de commencer") }
     l.say("Heading for ${percent(l, p.projected)}", "Finira vers ${percent(l, p.projected)}")
 }
 
@@ -89,7 +88,7 @@ pub fn reset_note(lang: Lang, l: Limit, now: i64) -> str {
 }
 
 pub fn percent(l: Lang, x: f64) -> str {
-    let n = std.num.clamp(x + 0.5, 0.0, 999.0).to_i64()
+    let n = (x + 0.5).to_i64()
     l.say("$n%", "$n %")
 }
 

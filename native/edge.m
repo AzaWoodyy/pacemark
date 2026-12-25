@@ -4,6 +4,7 @@
 // Closed, the panel ignores the mouse and a small sensor window the size of the visible notch
 // watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
 // leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
+// `edge.blood` says what each exported function does.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -76,7 +77,6 @@ static void open_body(void) {
     post(EDGE_ENTER);
 }
 
-// Whether nobody can see the notch: the display sleeps, or the session is locked or in the background.
 int32_t pacemark_edge_away(void) {
     if (CGDisplayIsAsleep(CGMainDisplayID())) return 1;
     @autoreleasepool {
@@ -87,9 +87,7 @@ int32_t pacemark_edge_away(void) {
     }
 }
 
-// Opens the event pipe and returns the end to wait on, or -1.
 int32_t pacemark_edge_events(void) {
-    if (g_pipe[0] >= 0) return g_pipe[0];
     if (pipe(g_pipe) != 0) return -1;
     for (int i = 0; i < 2; i++) {
         fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
@@ -109,7 +107,6 @@ int32_t pacemark_edge_events(void) {
     return g_pipe[0];
 }
 
-// The next event, or 0 when none is waiting.
 int32_t pacemark_edge_next(void) {
     uint8_t event = 0;
     return read(g_pipe[0], &event, 1) == 1 ? event : 0;
@@ -119,22 +116,17 @@ int32_t pacemark_edge_next(void) {
 double pacemark_edge_x(double w) { return NSMaxX(main_screen().frame) - w; }
 double pacemark_edge_y(double h) { return NSMidY(main_screen().frame) - h / 2; }
 
-// Whether French is the first language of the Mac.
 int32_t pacemark_edge_french(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; }
 
-// Adds the app to the login items, or takes it out. Returns 1 when that is how it stands.
 int32_t pacemark_edge_at_login(int32_t on) {
     SMAppService *app = SMAppService.mainAppService;
     if (on) return app.status == SMAppServiceStatusEnabled || [app registerAndReturnError:nil];
     return app.status != SMAppServiceStatusEnabled || [app unregisterAndReturnError:nil];
 }
 
-// Whether the person asked the system for less motion.
 int32_t pacemark_edge_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
-// Takes charge of the app's panel once it exists. Returns 1 when done.
 int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
-    if (g_panel) return 1;
     for (NSWindow *win in NSApp.windows) {
         if ([win isKindOfClass:NSPanel.class] && win.visible) g_panel = win;
     }
@@ -191,7 +183,6 @@ static void trim_when_still(void) {
     });
 }
 
-// Follows what the notch shows: the unfolded body, for leaving it, and the closed notch the sensor covers.
 void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
     g_body = NSMakeSize(body_w, body_h);
     trim_when_still();
@@ -234,7 +225,6 @@ int32_t pacemark_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
     }
 }
 
-// Opens a link in the app it belongs to. Returns 1 when there is one.
 int32_t pacemark_edge_open(const uint8_t *link, size_t len) {
     NSURL *url = [NSURL URLWithString:[[NSString alloc] initWithBytes:link length:len encoding:NSUTF8StringEncoding]];
     return url && [NSWorkspace.sharedWorkspace openURL:url];

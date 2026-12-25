@@ -99,7 +99,7 @@ pub fn claude_date(s: str, now: i64, offset: i64) -> Option<i64> {
 
 /// Midnight UTC of a date, or nothing when the month has no such day.
 priv fn civil(year: i32, month: u64, day: u64) -> Option<i64> {
-    if month > 12 || day > 31 { return .None }
+    if day > 31 { return .None }
     let .Some(m) = std.time.Month.check(month.to_u8()) else { return .None }
     let .Some(d) = std.time.Day.check(day.to_u8()) else { return .None }
     try { .Some(std.time.days_from_civil(std.time.date(year, m, d)?) * DAY) } catch { std.Malformed { .. } => .None }
@@ -144,17 +144,11 @@ priv fn antigravity_limits(out: str, mut limits: Vec<Limit>) fails { std.json.Ba
         let buckets = group.field("buckets")?
         while buckets.next_elem()? is .Some(b) {
             let id = b.field("id")?.as_str()?
-            let used = std.num.clamp(100.0 * (1.0 - b.field("remaining_fraction")?.as_f64()?), 0.0, 100.0)
+            let used = 100.0 * (1.0 - b.field("remaining_fraction")?.as_f64()?)
             let third_party = id.starts_with("3p")
             if third_party && used <= 0.0 { continue }
             let session = b.field("window")?.as_str()? == "5h"
-            let resets_at = match b.opt_field("reset_time")? {
-                .Some(t) => {
-                    let text = t.as_str()?
-                    try { std.time.parse_rfc3339(text)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 }
-                }
-                .None => 0
-            }
+            let resets_at = moment(b, "reset_time")?
             let label = match (third_party, session) {
                 (false, true) => "Session"
                 (false, false) => "Week"
