@@ -2,7 +2,7 @@
 /// each AI subscription is used, and whether the pace holds until the reset.
 Package {
     name: "pacemark"
-    version: "0.1.2"
+    version: "0.1.3"
     entry: "pacemark.main"
     deps: [
         Dep { name: "svg", source: .Blood },
