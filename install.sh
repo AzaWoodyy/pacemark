@@ -8,7 +8,7 @@ bin="$app/Contents/MacOS/pacemark"
 if [ "${1:-}" = --remove ]; then
     [ ! -x "$bin" ] || "$bin" --at-login off || true
     pkill -x pacemark || true
-    rm -rf "$app"
+    rm -rf "$app" "$HOME/Library/Application Support/Pacemark"
     exit
 fi
 ./build.sh

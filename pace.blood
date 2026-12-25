@@ -15,6 +15,34 @@ pub struct Limit {
     /// When the window ends; `0` when the provider gives none (nothing used yet).
     resets_at: i64
     window: i64
+    /// When a reset used before `resets_at` put `used` back to zero; `0` when none did.
+    since: i64 = 0
+}
+
+/// What the last reading gave, and when.
+@derive(std.Json)
+pub struct Seen {
+    at: i64
+    limits: Vec<Limit>
+}
+
+/// Two dates closer than this are the same reset: some tools round it, or count it from now.
+priv const SAME_RESET_S: i64 = 600
+
+/// Dates the restart of each limit that a reset emptied before its end. No tool tells: the use falls
+/// while the end stays. The date is that of `last`, so the pace is never made to look faster.
+pub fn mark_restarts(mut limits: Vec<Limit>, last: Seen, now: i64) {
+    for i in 0..limits.len() {
+        for old in last.limits {
+            if old.label != limits[i].label { continue }
+            // Just emptied, a limit can come without its end.
+            if limits[i].resets_at == 0 && old.resets_at > now { limits[i].resets_at = old.resets_at }
+            if (limits[i].resets_at - old.resets_at).abs() > SAME_RESET_S { continue }
+            // A fall of a few points is a correction by the provider.
+            let fell = limits[i].used < old.used / 2.0 || limits[i].used < old.used - 5.0
+            limits[i].since = if fell { last.at } else { old.since }
+        }
+    }
 }
 
 @derive(std.Eq, Copy)
@@ -42,8 +70,9 @@ pub fn pace(l: Limit, now: i64) -> Pace {
         let used = if over { 0.0 } else { l.used }
         return Pace { used, elapsed: .None, projected: used, dry_in: .None, tone: if used >= 100.0 { .Hot } else { .Calm } }
     }
-    let gone = std.num.max(l.window - left, 0)
-    let share = gone.to_f64() / l.window.to_f64()
+    let window = if l.since > 0 { std.num.clamp(l.resets_at - l.since, 1, l.window) } else { l.window }
+    let gone = std.num.max(window - left, 0)
+    let share = gone.to_f64() / window.to_f64()
     if l.used >= 100.0 {
         return Pace { used: l.used, elapsed: .Some(share), projected: 1000.0, dry_in: .None, tone: .Hot }
     }

@@ -58,3 +58,38 @@ test "English says the same in its own way" {
     assert span(.En, 3 * DAY + 12 * HOUR) == "3d 12h"
     assert Lang.Fr.label("Claude/GPT week") == "Claude/GPT semaine"
 }
+
+/// A week of 33% that ends in 11 hours, as on the day a reset was used 18 hours before.
+priv fn week(used: f64) -> Limit {
+    Limit { label: "Week", used, resets_at: 1_000_000 + 11 * HOUR, window: 7 * DAY }
+}
+
+priv fn after(used: f64, last: Limit) -> Limit {
+    let ls: Vec<Limit> = [week(used)]
+    mark_restarts(mut ls, Seen { at: 1_000_000 - 18 * HOUR, limits: [last.clone()] }, 1_000_000)
+    ls[0].clone()
+}
+
+test "a limit reset before its end counts its pace from the reset" {
+    let l = after(33.0, week(45.0))
+    assert note(.Fr, pace(week(33.0), 1_000_000)) == "Finira vers 35 %"
+    assert note(.Fr, pace(l, 1_000_000)) == "Finira vers 53 %"
+    assert after(1.0, week(4.0)).since == l.since
+    assert note(.Fr, pace(after(80.0, l), 1_000_000)) == "À sec dans 4 h 30"
+    // The date outlives the readings that follow, and goes with the week.
+    assert after(35.0, l).since == l.since
+    assert after(2.0, Limit { resets_at: 1_000_000 - HOUR, ..l.clone() }).since == 0
+}
+
+test "a limit that grows, or falls a little, was not reset" {
+    assert after(46.0, week(45.0)).since == 0
+    assert after(43.0, week(45.0)).since == 0
+    assert after(3.0, Limit { resets_at: 1_000_000 - 60, ..week(45.0) }).since == 0
+}
+
+test "a limit emptied without an end keeps the one it had" {
+    let ls: Vec<Limit> = [Limit { resets_at: 0, ..week(0.0) }]
+    mark_restarts(mut ls, Seen { at: 900_000, limits: [week(45.0)] }, 1_000_000)
+    assert ls[0].since == 900_000 && ls[0].resets_at == week(0.0).resets_at
+    assert note(.Fr, pace(ls[0], 1_000_000)) == "Pas entamée"
+}
