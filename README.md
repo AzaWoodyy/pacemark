@@ -32,7 +32,7 @@ open /Applications/Pacemark.app
 The app is not notarised: downloaded with a browser instead, macOS blocks it until you allow it in
 System Settings > Privacy & Security.
 
-To build it yourself, with the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.22:
+To build it yourself, with the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.23:
 
 ```sh
 ./install.sh            # builds, copies to Applications, opens now and with each session
