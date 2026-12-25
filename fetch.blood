@@ -16,6 +16,8 @@ pub fn Service.title(s: Service) -> str {
 }
 
 priv const BUDGET_NS: u64 = 30_000_000_000
+/// More than `codex` ever prints before its answer.
+priv const MAX_OUTPUT: u64 = 1_048_576
 
 /// The provider's own tool, ready for its arguments; nothing when it is not installed.
 priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
@@ -27,14 +29,16 @@ priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.E
     cmd.cwd = "/"
     cmd.timeout_ns = BUDGET_NS
     cmd.env = .Some(["HOME=$home", "PATH=${std.text.join(dirs, ":")}", "USER=${std.sys.Env.var("USER") ?? ""}",
-        "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}", "LANG=en_US.UTF-8", "AGY_CLI_DISABLE_AUTO_UPDATE=true"])
+        "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}", "LANG=en_US.UTF-8", "AGY_CLI_DISABLE_AUTO_UPDATE=true",
+        // Documented: no update check, telemetry or feature flags, which halves the wait for `/usage`.
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"])
     .Some(move cmd)
 }
 
-pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+/// `mark` is what the last reading gave, for a source that can start from there.
+pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/"
-    let .Some(found) = tool(s, home) else { return .Absent }
-    let cmd = found
+    let .Some(cmd) = tool(s, home) else { return .Absent }
     match s {
         .Claude => {
             for a in ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config"] {
@@ -44,9 +48,20 @@ pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sy
             let now = std.sys.Clock.wall()
             let offset = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => return .Failed }
             let secs = now.ns / 1_000_000_000
-            match read_claude(out, secs, offset) {
-                .Limits { limits, .. } => from_limits(limits.clone(), desktop_resets(home, secs))
-                other => other.clone()
+            match move read_claude(out, secs, offset) {
+                .Limits { limits, .. } => {
+                    let look = desktop_resets(home, secs, mark)
+                    let dated = move limits
+                    // A reset on the other side of a clock change was read with today's offset.
+                    for i in 0..dated.len() {
+                        let at = dated[i].resets_at
+                        if at == 0 { continue }
+                        let there = try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: at * 1_000_000_000 })? } catch { std.sys.IoError { .. } => offset }
+                        dated[i].resets_at = at + offset - there
+                    }
+                    .Limits { limits: move dated, resets: move look.resets, mark: move look.mark }
+                }
+                other => other
             }
         }
         .Antigravity => {
@@ -56,7 +71,7 @@ pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sy
             read_antigravity(out)
         }
         .Codex => {
-            let answer = try { ask_codex(cmd, "\"method\":\"account/rateLimits/read\"")? } catch { std.sys.IoError { .. } => return .Failed }
+            let answer = try { ask_codex(move cmd, "\"method\":\"account/rateLimits/read\"")? } catch { std.sys.IoError { .. } => return .Failed }
             read_codex(answer)
         }
     }
@@ -66,7 +81,7 @@ pub fn fetch(s: Service) -> Reading needs { std.sys.Process, std.sys.Env, std.sy
 pub fn use_codex_reset(key: str) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let .Some(cmd) = tool(.Codex, std.sys.Env.var("HOME") ?? "/") else { return .Unsure }
     let request = "\"method\":\"account/rateLimitResetCredit/consume\",\"params\":{\"idempotencyKey\":${std.json.encode(key)}}"
-    let answer = try { ask_codex(cmd, request)? } catch { std.sys.IoError { .. } => return .Unsure }
+    let answer = try { ask_codex(move cmd, request)? } catch { std.sys.IoError { .. } => return .Unsure }
     read_codex_reset(answer)
 }
 
@@ -88,8 +103,7 @@ priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
 
 /// Everything `codex app-server` prints up to its answer to `request`, a method and its params. It
 /// only answers while its stdin is open, so this talks to it line by line.
-priv fn ask_codex(found: std.sys.Command, request: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    let cmd = found.clone()
+priv fn ask_codex(move cmd: std.sys.Command, request: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.arg(mut cmd, "app-server")
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .Null
@@ -103,7 +117,7 @@ priv fn ask_codex(found: std.sys.Command, request: str) -> str needs { std.sys.P
         """)?
     let seen = std.bytes.Bytes.new()
     let deadline = std.sys.Clock.now() + BUDGET_NS
-    while std.sys.Clock.now() < deadline {
+    while std.sys.Clock.now() < deadline && seen.len() < MAX_OUTPUT {
         if child.read_stdout_within(mut seen, deadline - std.sys.Clock.now())? == 0 { break }
         let text = try { seen.to_str()? } catch { std.Malformed { .. } => continue }
         if text.contains("\"id\":2") && text.ends_with("\n") { return text }

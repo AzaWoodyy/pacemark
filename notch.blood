@@ -9,10 +9,12 @@ namespace pacemark
 pub enum Msg {
     /// The native side has events waiting.
     Edge
-    /// Time to read the limits again.
+    /// Time to see which limits to read again.
     Refresh
     /// Time to move the countdowns.
     Minute
+    /// The panel has faded out: what was asked or told in it can go.
+    Faded
     /// The button beside the resets of provider `i`.
     UseReset { i: u64 }
     /// The answer to the question that button asks.
@@ -27,7 +29,7 @@ pub enum Step {
     Idle
     Asking
     Running
-    /// Claude's own dialog is open in the terminal and asks there.
+    /// Claude Desktop shows its own page and asks there.
     Elsewhere
     Told { outcome: Outcome }
 }
@@ -37,6 +39,8 @@ pub struct Provider {
     limits: Vec<Limit> = []
     resets: Vec<Reset> = []
     step: Step = Step.Idle
+    /// The notch is closing on that step, which goes once nobody can see it change.
+    leaving: bool = false
     /// Names the reset being used until its outcome is known, so that a retry cannot use another.
     attempt: str = ""
     /// How many resets there were when that attempt began.
@@ -49,6 +53,12 @@ pub struct Provider {
     /// When this provider last answered, and when it last gave limits; `0` before the first time.
     answered_at: i64 = 0
     read_at: i64 = 0
+    /// The last reading failed: a missing limit does not mean a missing subscription.
+    failed: bool = false
+    /// Seconds between two readings while the notch is closed; see `settle`.
+    every: i64 = REFRESH_S
+    /// Handed back to the next reading; see `desktop_resets`.
+    mark: str = ""
 }
 
 pub struct State {
@@ -174,7 +184,7 @@ pub fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
             let body = v.style(ui.Style { bg: .Some(BLACK), radii: .Some(ui.CornerRadii { tl: corner, bl: corner }), clip_children: true })
             v.stack("body", ui.Box { w: .Fixed(w), h: .Fixed(h), style: body }) { mut v =>
                 if grow_w < 0.6 { rest(mut v, s, 1.0 - ui.clamp01(grow_w * 3.0), h) }
-                if s.open || grow_w > 0.01 { panel(mut v, s, grow_w, w, h) }
+                if s.open || grow_w > 0.01 { panel(mut v, s, grow_w) }
             }
         }
     }
@@ -215,9 +225,8 @@ priv fn rest(mut v: ui.View<Msg>, s: State, alpha: f32, h: f32) {
 
 /// Open: every limit of every provider. Laid out at its final size from the start; the growing
 /// shape uncovers it.
-priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32, w: f32, h: f32) {
+priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32) {
     let full = open_height(s)
-    let _ = (w, h)
     v.col("panel", ui.Box { w: .Fixed(OPEN_W), h: .Fixed(full), pad: ui.Insets { left: PAD, right: PAD, top: PAD - 4.0, bottom: PAD } }) { mut v =>
         let line: u64 = 0
         let any = false
@@ -242,7 +251,13 @@ priv fn panel(mut v: ui.View<Msg>, s: State, grown: f32, w: f32, h: f32) {
     }
 }
 
+/// The room of a line that has not arrived yet, or has gone: nothing of it would show.
+priv fn hold(mut v: ui.View<Msg>, i: u64, h: f32) {
+    v.col_ix(i, ui.Box { h: .Fixed(h) }) { mut _v => }
+}
+
 priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, 1000 + i, HEAD_H) }
     let fade = v.style(ui.Style { opacity: seen })
     let title = text_style(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.96), .Left)
     v.row_ix(1000 + i, ui.Box { h: .Fixed(HEAD_H), gap: 7.0, align: .Center, style: fade }) { mut v =>
@@ -252,12 +267,13 @@ priv fn head(mut v: ui.View<Msg>, i: u64, p: Provider, seen: f32) {
 }
 
 priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, i, ROW_H) }
     let p = pace(l, now)
     let fade = v.style(ui.Style { opacity: seen })
     let name = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
     let value = text_style(mut v, 12.0, ui.FACE_SEMIBOLD, white(0.96), .Right)
-    let calm = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.52), .Left)
-    let loud = text_style(mut v, 11.0, ui.FACE_MEDIUM, tone_ink(p.tone), .Left)
+    let (face, ink) = if p.tone == .Calm { (ui.FACE_REGULAR, white(0.52)) } else { (ui.FACE_MEDIUM, tone_ink(p.tone)) }
+    let under = text_style(mut v, 11.0, face, ink, .Left)
     let reset = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.42), .Right)
     v.col_ix(i, ui.Box { h: .Fixed(ROW_H), style: fade }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(16.0), align: .Center }) { mut v =>
@@ -266,7 +282,7 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
         }
         bar(mut v, p, seen)
         v.row("bottom", ui.Box { h: .Fixed(15.0), align: .Center }) { mut v =>
-            v.text_box("note", note(lang, p), .Fill, .Hug, if p.tone == .Calm { calm } else { loud })
+            v.text_box("note", note(lang, p), .Fill, .Hug, under)
             v.text("reset", reset_note(lang, l, now), reset)
         }
     }
@@ -275,6 +291,7 @@ priv fn row(mut v: ui.View<Msg>, i: u64, l: Limit, lang: Lang, now: i64, seen: f
 /// Resets in reserve, when they expire, and the way to use one. The question and its answer take
 /// the place of the line, so nothing moves.
 priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, lang: Lang, now: i64, seen: f32) {
+    if seen <= 0.0 { return hold(mut v, 2000 + i * 100 + j, RESET_H) }
     let r = p.resets.get_cloned(j) ?? Reset { kind: .Full, left: 0, expires_at: 0, seen_at: 0 }
     // One question at a time, on the provider's first line.
     let step: Step = if j == 0 { p.step } else { .Idle }
@@ -283,7 +300,7 @@ priv fn reset_row(mut v: ui.View<Msg>, i: u64, j: u64, p: Provider, lang: Lang, 
         .Idle => (reset_title(lang, r), reset_expiry(lang, r, now))
         .Asking => (lang.say("Use 1 reset?", "Utiliser 1 reset ?"), lang.say("This is final", "C'est définitif"))
         .Running => (lang.say("Resetting…", "Reset en cours…"), "")
-        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(lang, r) }, lang.say("Confirm in Terminal", "Confirme dans le Terminal"))
+        .Elsewhere => (if r.left == 0 { "Reset" } else { reset_title(lang, r) }, lang.say("Continue in Claude", "Continue dans Claude"))
         .Told { outcome } => outcome_text(lang, outcome)
     }
     let fade = v.style(ui.Style { opacity: seen })
@@ -371,11 +388,15 @@ priv fn bar(mut v: ui.View<Msg>, p: Pace, seen: f32) {
 
 priv fn nothing(mut v: ui.View<Msg>, s: State, seen: f32) {
     let waiting = false
-    for p in s.providers { if p.answered_at == 0 { waiting = true } }
+    let failed = false
+    for p in s.providers {
+        if p.answered_at == 0 { waiting = true }
+        if p.failed { failed = true }
+    }
     let fade = v.style(ui.Style { opacity: seen })
     let t = text_style(mut v, 12.0, ui.FACE_MEDIUM, white(0.82), .Left)
     v.row("empty", ui.Box { h: .Fixed(EMPTY_H), align: .Center, style: fade }) { mut v =>
-        v.text("empty-text", if waiting { s.lang.say("Reading limits…", "Lecture des limites…") } else { s.lang.say("No subscription connected", "Aucun abonnement connecté") }, t)
+        v.text("empty-text", if waiting { s.lang.say("Reading limits…", "Lecture des limites…") } else if failed { s.lang.say("Could not read the limits", "Lecture impossible") } else { s.lang.say("No subscription connected", "Aucun abonnement connecté") }, t)
     }
 }
 
@@ -398,6 +419,7 @@ pub fn freshness(s: State) -> str {
 }
 
 priv fn foot(mut v: ui.View<Msg>, s: State, seen: f32) {
+    if seen <= 0.0 { return v.rect("foot", ui.Box { h: .Fixed(FOOT_H) }) }
     let fade = v.style(ui.Style { opacity: seen })
     let dim = text_style(mut v, 11.0, ui.FACE_REGULAR, white(0.34), .Left)
     let quit = v.style(ui.Style { color: .Some(white(0.34)), hover_color: .Some(white(0.9)), font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true } })

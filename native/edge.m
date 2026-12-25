@@ -5,11 +5,12 @@
 // watches for the pointer. Open, the panel takes the mouse and a timer watches for the pointer
 // leaving the unfolded body. Every event is one byte in a pipe the app's event loop waits on.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_DATA = 16, EDGE_SLOTS = 8 };
+enum { EDGE_ENTER = 1, EDGE_LEAVE = 2, EDGE_BACK = 3, EDGE_DATA = 16, EDGE_SLOTS = 8 };
 
 static int g_pipe[2] = { -1, -1 };
 static NSPanel *g_sensor;
@@ -75,6 +76,17 @@ static void open_body(void) {
     post(EDGE_ENTER);
 }
 
+// Whether nobody can see the notch: the display sleeps, or the session is locked or in the background.
+int32_t pacemark_edge_away(void) {
+    if (CGDisplayIsAsleep(CGMainDisplayID())) return 1;
+    @autoreleasepool {
+        NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        // The second key is not documented; without it, a locked session counts as seen.
+        return ![session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]
+            || [session[@"CGSSessionScreenIsLocked"] boolValue];
+    }
+}
+
 // Opens the event pipe and returns the end to wait on, or -1.
 int32_t pacemark_edge_events(void) {
     if (g_pipe[0] >= 0) return g_pipe[0];
@@ -83,6 +95,17 @@ int32_t pacemark_edge_events(void) {
         fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
         fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
     }
+    // Each may come while the session is still locked: the app asks `away` before it reads.
+    void (^back)(NSNotification *) = ^(NSNotification *n) { (void)n; post(EDGE_BACK); };
+    for (NSString *name in @[ NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification ])
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:back];
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsUnlocked" object:nil
+                                                                queue:NSOperationQueue.mainQueue usingBlock:back];
+    // The window layer gives every app a main menu. This one never shows it, and AppKit would draw an
+    // icon for each of its items: 1.4 MB. This runs before the app launches.
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillFinishLaunchingNotification
+                                                    object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) { (void)n; NSApp.mainMenu = nil; }];
     return g_pipe[0];
 }
 
@@ -135,15 +158,43 @@ int32_t pacemark_edge_attach(double w, double h, double rest_w, double rest_h) {
     g_sensor.contentView = [EdgeSensor new];
     place();
     [g_sensor orderFrontRegardless];
+    // A tracking area only reports crossings: a pointer already resting on the notch enters nothing.
+    if (NSPointInRect(NSEvent.mouseLocation, g_sensor.frame)) open_body();
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                     object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) { (void)n; place(); }];
     return 1;
 }
 
+static CAMetalLayer *metal_layer(NSView *view) {
+    if ([view.layer isKindOfClass:CAMetalLayer.class]) return (CAMetalLayer *)view.layer;
+    for (NSView *v in view.subviews) {
+        CAMetalLayer *found = metal_layer(v);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// Drawing takes three buffers the size of the panel, and the layer keeps them for good. Once the
+// closed notch has been still for a while, this drops all but the one on screen: a size that changes
+// and comes back empties the layer's pool. The next frame makes new ones.
+static void trim_when_still(void) {
+    static uint64_t latest;
+    uint64_t mine = ++latest;
+    if (g_watch) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CAMetalLayer *layer = metal_layer(g_panel.contentView);
+        if (mine != latest || g_watch || !layer) return;
+        CGSize size = layer.drawableSize;
+        layer.drawableSize = CGSizeMake(size.width, size.height + 1);
+        layer.drawableSize = size;
+    });
+}
+
 // Follows what the notch shows: the unfolded body, for leaving it, and the closed notch the sensor covers.
 void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
     g_body = NSMakeSize(body_w, body_h);
+    trim_when_still();
     if (!g_sensor || g_rest.height == rest_h) return;
     g_rest.height = rest_h;
     [g_sensor setFrame:on_edge(g_rest) display:YES];
@@ -153,32 +204,39 @@ void pacemark_edge_fit(double body_w, double body_h, double rest_h) {
 // Returns 1 when it started.
 int32_t pacemark_edge_run(uint64_t slot, const uint8_t *args, size_t len) {
     if (slot >= EDGE_SLOTS || g_busy[slot]) return 0;
-    NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
-    NSTask *task = [NSTask new];
-    task.executableURL = NSBundle.mainBundle.executableURL;
-    task.arguments = [line componentsSeparatedByString:@" "];
-    task.standardInput = NSFileHandle.fileHandleWithNullDevice;
-    task.standardError = NSFileHandle.fileHandleWithNullDevice;
-    NSPipe *out = [NSPipe pipe];
-    task.standardOutput = out;
-    if (![task launchAndReturnError:nil]) return 0;
-    g_busy[slot] = true;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSData *data = [out.fileHandleForReading readDataToEndOfFile];
-        [task waitUntilExit];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            g_data[slot] = data;
-            g_busy[slot] = false;
-            post((uint8_t)(EDGE_DATA + slot));
+    // The app's loop has no autorelease pool of its own, and a finished `NSTask` can keep its pipe:
+    // without the pool and the close, each run would leave one descriptor open for good.
+    @autoreleasepool {
+        NSString *line = [[NSString alloc] initWithBytes:args length:len encoding:NSUTF8StringEncoding];
+        NSTask *task = [NSTask new];
+        task.executableURL = NSBundle.mainBundle.executableURL;
+        task.arguments = [line componentsSeparatedByString:@" "];
+        task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        task.standardError = NSFileHandle.fileHandleWithNullDevice;
+        NSPipe *out = [NSPipe pipe];
+        task.standardOutput = out;
+        if (![task launchAndReturnError:nil]) return 0;
+        g_busy[slot] = true;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSData *data;
+            @autoreleasepool {
+                data = [out.fileHandleForReading readDataToEndOfFile];
+                [out.fileHandleForReading closeFile];
+                [task waitUntilExit];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                g_data[slot] = data;
+                g_busy[slot] = false;
+                post((uint8_t)(EDGE_DATA + slot));
+            });
         });
-    });
-    return 1;
+        return 1;
+    }
 }
 
-// Opens a file of the app's bundle the way the Finder would. Returns 1 when it could.
-int32_t pacemark_edge_open(const uint8_t *name, size_t len) {
-    NSString *file = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
-    NSURL *url = [NSBundle.mainBundle URLForResource:file withExtension:nil];
+// Opens a link in the app it belongs to. Returns 1 when there is one.
+int32_t pacemark_edge_open(const uint8_t *link, size_t len) {
+    NSURL *url = [NSURL URLWithString:[[NSString alloc] initWithBytes:link length:len encoding:NSUTF8StringEncoding]];
     return url && [NSWorkspace.sharedWorkspace openURL:url];
 }
 

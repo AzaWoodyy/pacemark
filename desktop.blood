@@ -27,29 +27,52 @@ priv const ENTRY_MAGIC: u64 = 0xfcfb_6d1b_a772_5c30
 priv const HEADER: u64 = 24
 priv const MAX_ENTRY: u64 = 524_288
 
-/// A cache entry that answers for `organization`, newest first.
-priv struct Seen { at: i64, body: str }
+priv struct Candidate { at: i64, name: str }
 
-pub fn desktop_resets(home: str, now: i64) -> Vec<Reset> needs { std.sys.Fs } {
+/// The resets, and the mark that spares the next look the files this one judged.
+pub struct Look { resets: Vec<Reset> = [], mark: str = "" }
+
+/// An entry is named after its URL, so a file judged once stays judged until it is written again.
+/// `mark` is `account:when:name`, from the last look: only that entry and what was written since are
+/// opened, since opening is nearly all the cost of a look.
+pub fn desktop_resets(home: str, now: i64, mark: str = "") -> Look needs { std.sys.Fs } {
     let account = try {
         let text = std.sys.Fs.read_text("$home/.claude.json")?
         std.json.Cursor.new(text).field("oauthAccount")?.field("organizationUuid")?.as_str()?
-    } catch { _ => return [] }
-    let names = try { std.sys.Fs.list("$home/$CACHE")? } catch { std.sys.IoError { .. } => return [] }
-    let best: Option<Seen> = .None
+    } catch { _ => return Look {} }
+    let owner = "${std.hash.xxh64(account, 0)}"
+    let (since, known) = read_mark(mark, owner, now)
+    let names = try { std.sys.Fs.list("$home/$CACHE")? } catch { std.sys.IoError { .. } => return Look {} }
+    let files: Vec<Candidate> = []
     for n in names {
         if !n.name.ends_with("_0") { continue }
-        let .Some(seen) = (try { cached_answer("$home/$CACHE/${n.name}", account)? } catch { std.sys.IoError { .. } => .None }) else { continue }
-        let newer = match best { .Some(b) => seen.at > b.at, .None => true }
-        if newer { best = .Some(move seen) }
+        let stat = try { std.sys.Fs.stat("$home/$CACHE/${n.name}")? } catch { std.sys.IoError { .. } => continue }
+        if stat.len > HEADER && stat.len <= MAX_ENTRY { files.push(Candidate { at: stat.modified.ns / 1_000_000_000, name: n.name.clone() }) }
     }
-    match best { .Some(b) => read_grants(b.body, b.at, now), .None => [] }
+    files.sort_by() { a, b => b.at.cmp(a.at) }
+    // The known entry may be gone and an older one still there: then everything is looked at again.
+    for from in [since, 0] {
+        for f in files {
+            if f.at < from && f.name != known { continue }
+            let body = try { cached_answer("$home/$CACHE/${f.name}", account)? } catch { std.sys.IoError { .. } => .None }
+            if body is .Some(b) { return Look { resets: read_grants(b, f.at, now), mark: "$owner:$now:${f.name}" } }
+        }
+        if known.is_empty() { break }
+    }
+    Look { mark: "$owner:$now:" }
+}
+
+/// When the last look was and the entry it found, or everything to look at again: no mark, another
+/// account, or a clock that went back.
+priv fn read_mark(mark: str, owner: str, now: i64) -> (i64, str) {
+    let .Some((account, rest)) = cut(mark, ":") else { return (0, "") }
+    let .Some((when, name)) = cut(rest, ":") else { return (0, "") }
+    let at = try { std.num.parse_i64(when)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if account != owner || at <= 0 || at > now { (0, "") } else { (at, name) }
 }
 
 /// The body of the entry at `path` when it is `account`'s usage answer with its resets.
-priv fn cached_answer(path: str, account: str) -> Option<Seen> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let stat = std.sys.Fs.stat(path)?
-    if stat.len <= HEADER || stat.len > MAX_ENTRY { return .None }
+priv fn cached_answer(path: str, account: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let head = std.bytes.Bytes.new()
     {
         let fd = std.sys.Fs.open(path, .Read)?
@@ -59,8 +82,7 @@ priv fn cached_answer(path: str, account: str) -> Option<Seen> needs { std.sys.F
     }
     if !is_reset_answer(head.view_of(), account) { return .None }
     let entry = std.sys.Fs.read(path)?
-    let .Some(body) = entry_body(entry) else { return .None }
-    .Some(Seen { at: stat.modified.ns / 1_000_000_000, body: move body })
+    entry_body(entry)
 }
 
 /// Whether an entry's key names the resets request of `account` on claude.ai.
@@ -73,6 +95,7 @@ priv fn is_reset_answer(head: [u8], account: str) -> bool {
 }
 
 priv fn entry_body(entry: [u8]) -> Option<str> {
+    if entry.len <= HEADER { return .None }
     let start = HEADER + std.bytes.load_u32_le(entry, 12).to_u64()
     if start >= entry.len { return .None }
     let rest = entry[start..entry.len]
@@ -80,7 +103,9 @@ priv fn entry_body(entry: [u8]) -> Option<str> {
         // The headers follow the compressed frame, which has to be cut out first.
         let (_, n) = std.compress.zstd.scan_frame(rest)?
         let raw = std.compress.zstd.decompress(rest[0..n], MAX_ENTRY)?
-        .Some(std.text.from_utf8(raw)?)
+        let body = std.text.from_utf8(raw)?
+        // An error page kept under the same address must not hide an older answer.
+        if body.trim().starts_with("{") { .Some(body) } else { .None }
     } catch { _ => .None }
 }
 

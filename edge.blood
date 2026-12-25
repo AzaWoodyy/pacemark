@@ -10,6 +10,8 @@ pub extern service Edge {
     fn y(h: f64) -> f64 = "pacemark_edge_y"
     /// `1` when the system asks for less motion.
     fn still() -> i32 = "pacemark_edge_still"
+    /// `1` when nobody can see the notch: display asleep, session locked or in the background.
+    fn away() -> i32 = "pacemark_edge_away"
     /// `1` when the Mac speaks French.
     fn french() -> i32 = "pacemark_edge_french"
     /// Opens the app with the session (`1`) or no longer (`0`); `1` when macOS accepted.
@@ -22,13 +24,15 @@ pub extern service Edge {
     /// Starts `pacemark ARGS` in the background; what it prints raises `EDGE_DATA + slot`. `1` once
     /// started, `0` while the slot is still busy.
     fn run(slot: u64, args: [u8]) -> i32 = "pacemark_edge_run"
-    /// Opens a file of the app's bundle; `1` when it could.
-    fn open(name: [u8]) -> i32 = "pacemark_edge_open"
+    /// Opens a link in the app it belongs to; `1` when there is one.
+    fn open(link: [u8]) -> i32 = "pacemark_edge_open"
     fn take(slot: u64, mut into: [u8]) -> u64 = "pacemark_edge_take"
 }
 
 pub const EDGE_ENTER: i32 = 1
 pub const EDGE_LEAVE: i32 = 2
+/// The display woke or the session was unlocked.
+pub const EDGE_BACK: i32 = 3
 pub const EDGE_DATA: i32 = 16
 /// Slots from here on belong to resets being used, one per provider.
 pub const RESET_SLOT: u64 = 4

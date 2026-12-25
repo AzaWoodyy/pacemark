@@ -43,8 +43,9 @@ To build it yourself, with the Xcode Command Line Tools and [Blood](https://gith
 
 Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 
-- Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks every
-  5 minutes, and when you open it.
+- Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks when
+  you open it and every 5 minutes, less often while the numbers do not move (15 minutes) or the provider
+  is absent (1 hour), and not at all while the screen sleeps or is locked.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
   own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`; the others
   are only looked at for their address. Without Claude Desktop they are not shown; when they are old, the footer says so.
@@ -52,8 +53,8 @@ Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 ## Using a reset
 
 - **Codex**: Pacemark asks "Yes / No", then has `codex` use one. A retry never uses a second one.
-- **Claude**: the only official way is the `/limit-reset` dialog of Claude Code. Pacemark opens it in the
-  Terminal, and it asks there.
+- **Claude**: Pacemark opens the Settings > Usage page of Claude Desktop. The reset button is there, and
+  Claude asks before it uses one.
 
 ## Develop
 
@@ -71,7 +72,6 @@ blood build pacemark.shots.main -o build/shots && build/shots DIR   # the animat
 | `usage.blood` | Reads what each tool prints |
 | `fetch.blood` | Runs the tools (`pacemark --fetch claude`) |
 | `desktop.blood` | Claude's unused resets, from Claude Desktop's cache |
-| `limit-reset.command` | Opens Claude Code's reset dialog |
 | `lang.blood` | English and French |
 | `notch.blood` | State, shape, motion, drawing |
 | `edge.blood`, `native/edge.m` | Screen edge, hover, background runs |
