@@ -19,6 +19,11 @@ priv const BUDGET_NS: u64 = 30_000_000_000
 /// More than `codex` ever prints before its answer.
 priv const MAX_OUTPUT: u64 = 1_048_576
 
+/// For its advice under the limits, `claude` goes through every recent session on the Mac each time it
+/// is asked, up to gigabytes of them. Nothing here shows that advice: out of its reach, the limits come
+/// alone, for a fraction of the work. The folder is matched by its end, as `~/.claude` can be a link.
+priv const NO_SESSIONS: str = "(version 1)(allow default)(deny file-read* (regex #\"/\\.?claude/projects(/|$)\"))"
+
 /// The provider's own tool, ready for its arguments; nothing when it is not installed.
 priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
     let name = match s { .Claude => "claude", .Antigravity => "agy", .Codex => "codex" }
@@ -44,7 +49,10 @@ pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std
             for a in ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config"] {
                 std.sys.arg(mut cmd, a)
             }
-            let .Some(out) = output(cmd) else { return .Failed }
+            let answer = output(without_sessions(cmd))
+            // Where macOS refuses the sandbox, the full answer still comes.
+            if match answer { .Some(a) => a.starts_with("sandbox-exec:"), .None => true } { answer = output(cmd) }
+            let .Some(out) = move answer else { return .Failed }
             let now = std.sys.Clock.wall()
             let offset = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => return .Failed }
             let secs = now.ns / 1_000_000_000
@@ -75,6 +83,17 @@ pub fn fetch(s: Service, mark: str = "") -> Reading needs { std.sys.Process, std
             read_codex(answer)
         }
     }
+}
+
+/// `cmd`, unable to read Claude Code's sessions.
+pub fn without_sessions(cmd: std.sys.Command) -> std.sys.Command {
+    let kept = std.sys.command("/usr/bin/sandbox-exec")
+    kept.cwd = cmd.cwd.clone()
+    kept.timeout_ns = cmd.timeout_ns
+    kept.env = cmd.env.clone()
+    for a in ["-p", NO_SESSIONS, cmd.program.clone()] { std.sys.arg(mut kept, a) }
+    for a in cmd.args { std.sys.arg(mut kept, a) }
+    kept
 }
 
 /// Uses one earned Codex reset. `key` names this attempt: sent again, it cannot use a second one.

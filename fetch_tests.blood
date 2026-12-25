@@ -1,0 +1,17 @@
+namespace pacemark
+
+test "claude runs without its session history, and with everything else" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let sessions = "${dir.path()}/.claude/projects/p"
+        std.sys.Fs.make_dir_all(sessions)?
+        std.sys.Fs.write_atomic("$sessions/s.jsonl", "session")?
+        std.sys.Fs.write_atomic("${dir.path()}/.claude/settings.json", "settings")?
+        let cmd = std.sys.command("/bin/cat")
+        std.sys.arg(mut cmd, "$sessions/s.jsonl")
+        std.sys.arg(mut cmd, "${dir.path()}/.claude/settings.json")
+        assert std.sys.Process.run_status(cmd)?.stdout == "sessionsettings"
+        assert std.sys.Process.run_status(without_sessions(cmd))?.stdout == "settings"
+    }
+}
