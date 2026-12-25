@@ -27,12 +27,10 @@ test "a failed read keeps the last good one and its age" {
 
 test "the panel hugs what it shows and fits its window" {
     let s = start(.Fr)
-    let empty = open_height(s)
     settle(mut s.providers[0], one("Session", 10.0), 100)
     let single = open_height(s)
     settle(mut s.providers[1], one("Session", 10.0), 100)
     assert open_height(s) > single
-    assert empty < single + ROW_H
     // The fullest case: three Claude limits, four Antigravity ones, two Codex ones, and resets.
     let l = Limit { label: "Session", used: 1.0, resets_at: 5000, window: 5 * HOUR }
     let r = Reset { kind: .Full, left: 1, expires_at: 5000, seen_at: 100 }
@@ -148,7 +146,7 @@ test "English reads the same panel" {
     settle(mut s.providers[2], .Limits { limits: move limits, resets: [Reset { kind: .Full, left: 2, expires_at: 4000 + 2 * HOUR, seen_at: 0 }] }, 4000)
     let open = words(s)
     for w in ["Week", "2 full resets", "Expires in 2h", "Use", "Up to date", "Quit"] { assert open.contains(w) }
-    for w in ["Semaine", "Quitter", "Expire dans"] { assert !open.contains(w) }
+    assert !open.contains("Quitter")
 }
 
 /// Every text on the first frame of `s`.

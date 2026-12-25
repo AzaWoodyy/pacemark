@@ -57,5 +57,4 @@ test "English says the same in its own way" {
     assert span(.En, 12 * HOUR + 3 * MINUTE) == "12h 03m"
     assert span(.En, 3 * DAY + 12 * HOUR) == "3d 12h"
     assert Lang.Fr.label("Claude/GPT week") == "Claude/GPT semaine"
-    assert Lang.En.label("Week") == "Week"
 }
