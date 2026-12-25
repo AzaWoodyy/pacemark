@@ -42,6 +42,30 @@ priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.E
 
 /// `mark` is what the last reading gave, for a source that can start from there.
 pub fn fetch(s: Service, mark: str) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    match move ask(s, mark) {
+        .Limits { limits, resets, mark } => {
+            let marked = move limits
+            remember(s, mut marked)
+            .Limits { limits: move marked, resets: move resets, mark: move mark }
+        }
+        other => other
+    }
+}
+
+/// Compares `limits` with the last reading, then keeps them for the next one. On disk, so that a reset
+/// is still known after the app starts again.
+priv fn remember(s: Service, mut limits: Vec<Limit>) needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let dir = "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/Pacemark"
+    let path = "$dir/${s.key()}.json"
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    try { mark_restarts(mut limits, std.json.decode<Seen>(std.sys.Fs.read_text(path)?)?, now) } catch { _ => {} }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, std.json.encode(Seen { at: now, limits: limits.clone() }))?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn ask(s: Service, mark: str) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/"
     let .Some(cmd) = tool(s, home) else { return .Absent }
     match s {

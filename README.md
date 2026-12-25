@@ -43,6 +43,8 @@ To build it yourself, with the Xcode Command Line Tools and [Blood](https://gith
 
 Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
 
+- The last reading of each provider stays in `~/Library/Application Support/Pacemark`. A limit that falls
+  before its end was reset: its pace then counts from there.
 - Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks when
   you open it and every 5 minutes, less often while the numbers do not move (15 minutes) or the provider
   is absent (1 hour), and not at all while the screen sleeps or is locked.
