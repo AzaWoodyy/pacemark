@@ -19,37 +19,28 @@ pub fn sample(now: i64, lang: pacemark.Lang) -> pacemark.State {
     s
 }
 
-priv fn stage(_s: pacemark.State, mut sh: ui.app.Shell<pacemark.Win, pacemark.Msg>) {
-    sh.window(.Notch, "Pacemark", pacemark.WIN_W, pacemark.WIN_H)
-    sh.every("frame", std.time.Duration { ns: 8_000_000 }, .Minute)
+/// Draws `s` as it stands at `at` on the frame clock, and keeps the picture.
+priv fn frame(mut w: ui.Session<pacemark.Msg>, mut sh: ui.Window, s: pacemark.State, at: u64, path: str) needs { ui.WindowHost } {
+    w.sync_clock(at + 1_000_000_000)
+    w.scene.invalidate()
+    let kind = w.scene.step_host_with(s, mut sh, { s, mut v => pacemark.draw(.Notch, s, mut v) })
+    let _ = sh.flush(w.scene.slab.v.decl.bytes.view_of(), kind, true)
+    if !path.is_empty() { let _ = sh.screenshot(path) }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let dir = std.sys.Env.arg(0) ?? "."
-        let r = ui.app.Runner.open_headless<pacemark.Win, pacemark.Msg>()
-        defer r.close()
-        r.set_quit_policy(.Explicit)
         let s = sample(1_798_154_460, if std.sys.Env.arg(1) == .Some("fr") { .Fr } else { .En })
-        let moments: [i64; 13] = [0, 40, 80, 120, 160, 220, 300, 420, 1200, 1240, 1300, 1380, 1700]
-        let begun = std.sys.Clock.now()
-        let at: u64 = 0
-        let turns: u64 = 0
-        while r.next(mut s, stage, pacemark.draw, { mut _s, move _m, mut _c => {} }) {
-            turns += 1
-            if turns == 1 {
-                let _ = r.with_window(.Notch) { mut w => pacemark.upload_logos(mut s, mut w) }
-                r.invalidate_all()
-            }
-            if turns < 6 { begun = std.sys.Clock.now(); continue }
-            let ms = (std.sys.Clock.now() - begun).to_i64() / 1_000_000
-            if at >= 13 { break }
-            if ms < moments[at] { continue }
-            let name = "$dir/${100 + at}-$ms.png"
-            let _ = r.with_window(.Notch) { mut w => let _ = w.screenshot(name) }
-            at += 1
-            if at == 1 { s.open = true; r.invalidate_all() }
-            if at == 9 { s.open = false; r.invalidate_all() }
+        let sh = ui.Window.open(pacemark.WIN_W, pacemark.WIN_H, "Pacemark", .Dark, .Headless { scale: .Retina2x, min_w_pt: 0.0, min_h_pt: 0.0 })
+        let w = ui.Session.open_in<pacemark.Msg>(1, 128, pacemark.WIN_W, pacemark.WIN_H)
+        pacemark.upload_logos(mut s, mut sh)
+        frame(mut w, mut sh, s, 0, "")
+        // One picture per refresh of a 120 Hz screen: 1.2 s to open, 0.6 s to close.
+        for i in 1..217u64 {
+            s.open = i <= 144
+            let ms = i * 25 / 3
+            frame(mut w, mut sh, s, i * 8_333_333, "$dir/${1000 + i}-$ms.png")
         }
         0
     }
