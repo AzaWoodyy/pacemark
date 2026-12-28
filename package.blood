@@ -4,6 +4,7 @@ Package {
     name: "pacemark"
     version: "0.1.3"
     entry: "pacemark.main"
+    toolchain: "0.0.25"
     deps: [
         Dep { name: "svg", source: .Blood },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
