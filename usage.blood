@@ -67,7 +67,8 @@ priv fn claude_line(line: str, now: i64, offset: i64) -> Option<Limit> {
 
 priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
 
-/// `Dec 26 at 6am`, `Dec 25 at 2:20am`, or a bare `2:20am` for the next time the clock shows it.
+/// `Dec 26 at 6am`, `Jan 2, 2027 at 6am` when the year is not the current one, or a bare `2:20am` for
+/// the next time the clock shows it.
 pub fn claude_date(s: str, now: i64, offset: i64) -> Option<i64> {
     let local = now + offset
     match cut(s, " at ") {
@@ -78,13 +79,19 @@ pub fn claude_date(s: str, now: i64, offset: i64) -> Option<i64> {
         }
         .Some((day_text, clock_text)) => {
             let .Some(clock) = clock_time(clock_text) else { return .None }
-            let .Some((month_name, day)) = cut(day_text, " ") else { return .None }
+            let .Some((month_name, day_year)) = cut(day_text, " ") else { return .None }
+            let (day, year_text) = cut(day_year, ", ") ?? (day_year.clone(), "")
             let m: u64 = 0
             for i in 0..12u64 { if month_name.starts_with(MONTHS[i * 3..i * 3 + 3]) { m = i + 1 } }
             if m == 0 { return .None }
             let d = try { std.num.parse_u64(day)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            if year_text != "" {
+                let y = try { std.num.parse_i32(year_text)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+                let .Some(at) = civil(y, m, d) else { return .None }
+                return .Some(at + clock - offset)
+            }
             let year = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000_000 }, offset).date.year
-            // The year is the one that puts the reset nearest to now.
+            // Unwritten, the year is the one that puts the reset nearest to now.
             let best: Option<i64> = .None
             for y in (year - 1)..(year + 2) {
                 let .Some(at) = civil(y, m, d) else { continue }

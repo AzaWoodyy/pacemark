@@ -56,6 +56,18 @@ test "claude dates cross the new year and read a bare clock" {
     assert claude_date("soon", NOW, PARIS) == .None
 }
 
+test "a claude reset in another year comes with that year" {
+    let now = 1_798_479_933
+    let ls = limits_of(read_claude("""
+        {"result":"Current session: 28% used · resets Dec 28 at 6:50pm (Europe/Paris)\\nCurrent week (all models): 15% used · resets Jan 2, 2027 at 6am (Europe/Paris)\\nCurrent week (Fable): 8% used · resets Jan 2, 2027 at 6am (Europe/Paris)"}
+        """, now, PARIS))
+    assert ls[1].resets_at == 1_798_866_000
+    assert ls[2].resets_at == 1_798_866_000
+    assert note(.Fr, pace(ls[1], now)) == "Finira vers 41 %"
+    assert claude_date("Jan 2, 2027 at 6am", now, PARIS) == claude_date("Jan 2 at 6am", now, PARIS)
+    assert claude_date("Jan 2, soon at 6am", now, PARIS) == .None
+}
+
 test "antigravity shows Gemini and hides an unused Claude and GPT quota" {
     let ls = limits_of(read_antigravity("""
         {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-24T21:33:10Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":1}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}
