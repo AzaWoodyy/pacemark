@@ -186,7 +186,25 @@ test "vercel reads the 5-hour window and monthly allowance" {
         """))
     assert ls.len() == 2
     assert ls[0] == Limit { label: "Session", used: 25.0, resets_at: 1_798_562_561, window: 5 * HOUR }
-    assert ls[1] == Limit { label: "Month", used: 25.0, resets_at: 1_801_180_800, window: 30 * DAY }
+    assert ls[1] == Limit { label: "Month", used: 25.0, resets_at: 1_801_180_800, window: 31 * DAY }
+}
+
+/// Token Pass with 9.4% of the month used, reset at 08:00 UTC on `day`.
+priv fn vercel_month(day: str) -> Limit {
+    let body = "{\"token_pass\":{\"granted\":\"5\",\"remaining\":\"4.53\",\"resets_at\":\"${day}T08:00:00.000Z\",\"window\":null}}"
+    limits_of(read_vercel(body))[0].clone()
+}
+
+test "a vercel month is as long as the calendar month before its reset" {
+    // 29 December, 16:07 UTC: 8 hours into a cycle of 31 days, 30 days and 16 hours before its end.
+    let p = pace(vercel_month("2027-01-29"), 1_798_560_447)
+    assert p.tone == .Hot
+    assert note(.Fr, p) == "À sec dans 3 j 6 h"
+    assert vercel_month("2027-03-15").window == 28 * DAY
+    assert vercel_month("2027-05-15").window == 30 * DAY
+    // February has no 31st: the cycle starts on its last day.
+    assert vercel_month("2027-03-31").window == 31 * DAY
+    assert vercel_month("2028-03-31").window == 31 * DAY
 }
 
 test "vercel handles an idle 5-hour window, Token Pass Plus, and numeric fields" {
