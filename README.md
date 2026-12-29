@@ -27,7 +27,10 @@ looked up in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. One insta
 For Vercel Token Pass, Pacemark looks for an AI Gateway API key in the macOS Keychain
 (`Vercel AI Gateway` / `vercel-ai-gateway`, written by `vercel token-pass`), then in
 `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), then in
-`AI_GATEWAY_API_KEY`.
+`AI_GATEWAY_API_KEY`. Apps opened from Finder or `--at-login on` do not inherit shell exports from
+`~/.zshrc`, so use the Keychain or OpenCode config (or `launchctl setenv AI_GATEWAY_API_KEY ...`).
+On Token Pass Plus ($20/month), the API does not expose the monthly grant, so Pacemark assumes $20
+(a prorated first or upgrade period reads high until the next billing cycle).
 
 ```sh
 curl -fL https://github.com/AzaWoodyy/pacemark/releases/latest/download/Pacemark.zip -o /tmp/Pacemark.zip

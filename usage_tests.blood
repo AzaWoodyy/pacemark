@@ -216,6 +216,7 @@ test "vercel treats missing pass or bad key as absent, and outages as failed" {
     assert read_vercel("{\"balance\":\"5.00\",\"token_pass\":null,\"total_used\":\"0\"}") == .Absent
     assert read_vercel("{\"balance\":\"5.00\",\"total_used\":\"0\"}") == .Absent
     assert read_vercel("{\"token_pass\":{\"remaining\":null,\"resets_at\":null,\"window\":null}}") == .Failed
+    assert read_vercel("{\"token_pass\":{\"remaining\":null,\"resets_at\":\"2027-01-29T00:00:00.000Z\",\"window\":{\"limit\":\"1.00\",\"used\":\"0.25\",\"resets_at\":\"2026-12-29T16:42:41.000Z\"}}}") == .Failed
     assert read_vercel("{}") == .Failed
     assert read_vercel("") == .Failed
     assert read_vercel_http("{\"error\":{\"type\":\"authentication_error\"}}\n401") == .Absent

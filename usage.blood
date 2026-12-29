@@ -263,7 +263,9 @@ pub fn read_vercel_http(out: str) -> Reading {
 /// Reads `GET https://ai-gateway.vercel.sh/v1/credits`.
 ///
 /// The 5-hour window cap is 20% of the monthly grant on Token Pass ($5/month), which gives the
-/// monthly total even on a prorated cycle; Token Pass Plus ($20/month) has no 5-hour window.
+/// monthly total even on a prorated cycle. Token Pass Plus ($20/month) has no 5-hour window, so
+/// when no grant is returned it assumes $20 (a prorated first or upgrade period reads high until
+/// the next cycle).
 pub fn read_vercel(body: str) -> Reading {
     let limits: Vec<Limit> = []
     let absent = false
@@ -280,6 +282,9 @@ priv fn vercel_limits(body: str, mut limits: Vec<Limit>) -> bool fails { std.jso
         return c.get_field("token_pass")?.is_some() || c.opt_field("balance")?.is_some()
     }
     if tp.kind()? != .Object { return false }
+    // `remaining: null` means AI Gateway could not read the balance right now: fail the whole
+    // reading so the last good Month row stays instead of vanishing.
+    let .Some(remaining) = decimal_field(tp, "remaining")? else { return false }
     let win_limit = 0.0
     if tp.opt_field("window")? is .Some(w) {
         if w.kind()? == .Object {
@@ -290,15 +295,13 @@ priv fn vercel_limits(body: str, mut limits: Vec<Limit>) -> bool fails { std.jso
             }
         }
     }
-    if decimal_field(tp, "remaining")? is .Some(remaining) {
-        let granted = match decimal_field(tp, "granted")? {
-            .Some(g) => if g > 0.0 { g } else { 0.0 }
-            .None => if win_limit > 0.0 { win_limit * 5.0 } else { 20.0 }
-        }
-        if granted > 0.0 {
-            let used = (granted - remaining) / granted * 100.0
-            limits.push(Limit { label: "Month", used, resets_at: moment(tp, "resets_at")?, window: 30 * DAY })
-        }
+    let granted = match decimal_field(tp, "granted")? {
+        .Some(g) => if g > 0.0 { g } else { 0.0 }
+        .None => if win_limit > 0.0 { win_limit * 5.0 } else { 20.0 }
+    }
+    if granted > 0.0 {
+        let used = (granted - remaining) / granted * 100.0
+        limits.push(Limit { label: "Month", used, resets_at: moment(tp, "resets_at")?, window: 30 * DAY })
     }
     false
 }
