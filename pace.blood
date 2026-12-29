@@ -15,8 +15,10 @@ pub struct Limit {
     /// When the window ends; `0` when the provider gives none (nothing used yet).
     resets_at: i64
     window: i64
-    /// When a reset used before `resets_at` put `used` back to zero; `0` when none did.
+    /// When `used` was seen to fall before `resets_at`; `0` when it did not.
     since: i64 = 0
+    /// What the fall left of `used`: nothing after a reset, some when the provider took back a part.
+    base: f64 = 0.0
 }
 
 /// What the last reading gave, and when.
@@ -29,8 +31,8 @@ pub struct Seen {
 /// Two dates closer than this are the same reset: some tools round it, or count it from now.
 priv const SAME_RESET_S: i64 = 600
 
-/// Dates the restart of each limit that a reset emptied before its end. No tool tells: the use falls
-/// while the end stays. The date is that of `last`, so the pace is never made to look faster.
+/// Dates the fall of each limit whose use dropped before its end. No tool tells: the use falls while
+/// the end stays. What is left then was not used since `last`: only what comes after makes a pace.
 pub fn mark_restarts(mut limits: Vec<Limit>, last: Seen, now: i64) {
     for i in 0..limits.len() {
         for old in last.limits {
@@ -40,7 +42,8 @@ pub fn mark_restarts(mut limits: Vec<Limit>, last: Seen, now: i64) {
             if (limits[i].resets_at - old.resets_at).abs() > SAME_RESET_S { continue }
             // A fall of a few points is a correction by the provider.
             let fell = limits[i].used < old.used / 2.0 || limits[i].used < old.used - 5.0
-            limits[i].since = if fell { last.at } else { old.since }
+            limits[i].since = if fell { now } else { old.since }
+            limits[i].base = if fell { limits[i].used } else { old.base }
         }
     }
 }
@@ -51,13 +54,15 @@ pub enum Tone { Calm, Warn, Hot }
 @derive(Copy)
 pub struct Pace {
     used: f64
-    /// Share of the window gone, `0..=1`; `.None` when there is no pace to compare with.
+    /// Where an even pace would be, `0..=1`; `.None` when there is no pace to compare with.
     elapsed: Option<f64>
     /// Percent used at the reset if nothing changes. Orders limits by urgency.
     projected: f64
     /// Seconds until the quota runs dry, when that comes before the reset.
     dry_in: Option<i64>
     tone: Tone
+    /// Too little time gone for a verdict.
+    early: bool = false
 }
 
 /// The pace of `l` at `now`. A window whose reset has passed counts as unused: the provider starts
@@ -68,24 +73,26 @@ pub fn pace(l: Limit, now: i64) -> Pace {
     // Unused, some providers still announce a reset that slides with the clock: it means nothing.
     if l.resets_at == 0 || over || l.used <= 0.0 || l.window <= 0 {
         let used = if over { 0.0 } else { l.used }
-        return Pace { used, elapsed: .None, projected: used, dry_in: .None, tone: if used >= 100.0 { .Hot } else { .Calm } }
+        return Pace { used, elapsed: .None, projected: used, dry_in: .None, tone: if used >= 100.0 { .Hot } else { .Calm }, early: true }
     }
     let window = if l.since > 0 { std.num.clamp(l.resets_at - l.since, 1, l.window) } else { l.window }
     let gone = std.num.max(window - left, 0)
     let share = gone.to_f64() / window.to_f64()
+    let even: Option<f64> = .Some((l.base + (100.0 - l.base) * share) / 100.0)
     if l.used >= 100.0 {
-        return Pace { used: l.used, elapsed: .Some(share), projected: 1000.0, dry_in: .None, tone: .Hot }
+        return Pace { used: l.used, elapsed: even, projected: 1000.0, dry_in: .None, tone: .Hot }
     }
     // Too early: one request would read as a runaway pace.
     if gone < MINUTE || share < 0.01 {
-        return Pace { used: l.used, elapsed: .Some(share), projected: l.used, dry_in: .None, tone: .Calm }
+        return Pace { used: l.used, elapsed: even, projected: l.used, dry_in: .None, tone: .Calm, early: true }
     }
-    let projected = l.used / share
+    let grown = std.num.max(l.used - l.base, 0.0)
+    let projected = l.used - grown + grown / share
     if projected <= 100.0 {
-        return Pace { used: l.used, elapsed: .Some(share), projected, dry_in: .None, tone: .Calm }
+        return Pace { used: l.used, elapsed: even, projected, dry_in: .None, tone: .Calm }
     }
-    let dry = (100.0 - l.used) * gone.to_f64() / l.used
-    Pace { used: l.used, elapsed: .Some(share), projected, dry_in: .Some(dry.to_i64()), tone: if projected > 125.0 { .Hot } else { .Warn } }
+    let dry = (100.0 - l.used) * gone.to_f64() / grown
+    Pace { used: l.used, elapsed: even, projected, dry_in: .Some(dry.to_i64()), tone: if projected > 125.0 { .Hot } else { .Warn } }
 }
 
 /// `49 min`, `12h 33m`, `3d 12h`; in French `49 min`, `12 h 33`, `3 j 12 h`.
@@ -107,7 +114,7 @@ pub fn note(l: Lang, p: Pace) -> str {
     if p.used >= 100.0 { return l.say("Limit reached", "Limite atteinte") }
     if p.used <= 0.0 { return l.say("Not started", "Pas entamée") }
     if p.dry_in is .Some(dry) { return l.say("Runs dry in ${span(l, dry)}", "À sec dans ${span(l, dry)}") }
-    if p.projected == p.used { return l.say("Just started", "Vient de commencer") }
+    if p.early { return l.say("Just started", "Vient de commencer") }
     l.say("Heading for ${percent(l, p.projected)}", "Finira vers ${percent(l, p.projected)}")
 }
 
