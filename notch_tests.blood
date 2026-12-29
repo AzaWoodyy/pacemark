@@ -31,12 +31,12 @@ test "the panel hugs what it shows and fits its window" {
     let single = open_height(s)
     settle(mut s.providers[1], one("Session", 10.0), 100)
     assert open_height(s) > single
-    // The fullest case: three Claude limits, four Antigravity ones, two Codex ones, and resets.
+    // The fullest case: three Claude limits, four Antigravity ones, two Codex ones, two Vercel ones, and resets.
     let l = Limit { label: "Session", used: 1.0, resets_at: 5000, window: 5 * HOUR }
     let r = Reset { kind: .Full, left: 1, expires_at: 5000, seen_at: 100 }
-    let counts: [u64; 3] = [3, 4, 2]
-    let kinds: [u64; 3] = [2, 0, 1]
-    for i in 0..3 {
+    let counts: [u64; 4] = [3, 4, 2, 2]
+    let kinds: [u64; 4] = [2, 0, 1, 0]
+    for i in 0..4 {
         let limits: Vec<Limit> = []
         for _k in 0..counts[i] { limits.push(l.clone()) }
         let resets: Vec<Reset> = []
@@ -212,10 +212,33 @@ test "an expired reset leaves without waiting for the next reading, and its ques
 test "a failure is not a missing subscription" {
     let s = start(.En)
     s.open = true
-    for i in 0..3 { settle(mut s.providers[i], .Failed, 100) }
+    for i in 0..s.providers.len() { settle(mut s.providers[i], .Failed, 100) }
     assert words(s).contains("Could not read the limits")
-    for i in 0..3 { settle(mut s.providers[i], .Absent, 200) }
+    for i in 0..s.providers.len() { settle(mut s.providers[i], .Absent, 200) }
     assert words(s).contains("No subscription connected")
+}
+
+test "vercel shows session and monthly limits in French and English" {
+    let fr = start(.Fr)
+    fr.now = 4000
+    fr.open = true
+    let limits: Vec<Limit> = [
+        Limit { label: "Session", used: 25.0, resets_at: 4000 + 2 * HOUR, window: 5 * HOUR },
+        Limit { label: "Month", used: 10.0, resets_at: 4000 + 20 * DAY, window: 30 * DAY },
+    ]
+    settle(mut fr.providers[3], .Limits { limits: limits.clone() }, 4000)
+    let fr_words = words(fr)
+    assert fr_words.contains("Vercel")
+    assert fr_words.contains("Session")
+    assert fr_words.contains("Mois")
+
+    let en = start(.En)
+    en.now = 4000
+    en.open = true
+    settle(mut en.providers[3], .Limits { limits: move limits }, 4000)
+    let en_words = words(en)
+    assert en_words.contains("Vercel")
+    assert en_words.contains("Month")
 }
 
 test "a clock set back does not stop the readings" {

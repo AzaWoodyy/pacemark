@@ -21,7 +21,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) needs { Edge } {
         }
         motion: if Edge.still() == 1 { .Reduced } else { .Full }
         // Room for the fullest panel without growing; the default, 256, costs about 1 MB more.
-        capacity: 128
+        capacity: 160
     })
     if s.events_fd >= 0 { sh.fd(s.events_fd, .Edge) }
     sh.every("refresh", std.time.Duration { ns: REFRESH_S * 1_000_000_000 }, .Refresh)
@@ -210,7 +210,7 @@ priv fn same_use(a: [Limit], b: [Limit]) -> bool {
 }
 
 priv fn mark(s: Service) -> str {
-    match s { .Claude => LOGO_CLAUDE, .Antigravity => LOGO_ANTIGRAVITY, .Codex => LOGO_CODEX }
+    match s { .Claude => LOGO_CLAUDE, .Antigravity => LOGO_ANTIGRAVITY, .Codex => LOGO_CODEX, .Vercel => LOGO_VERCEL }
 }
 
 /// Draws the providers' marks once the window can hold images.

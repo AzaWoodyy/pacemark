@@ -15,3 +15,21 @@ test "claude runs without its session history, and with everything else" {
         assert std.sys.Process.run_status(without_sessions(cmd))?.stdout == "settings"
     }
 }
+
+test "opencode key is read from XDG_CONFIG_HOME or ~/.config" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let home = dir.path()
+        let default_dir = "$home/.config/opencode"
+        std.sys.Fs.make_dir_all(default_dir)?
+        std.sys.Fs.write_atomic("$default_dir/opencode.json", "{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"vck_default\"}}}}")?
+        assert opencode_vercel_key(home, .None) == .Some("vck_default")
+        assert opencode_vercel_key(home, .Some("relative/path")) == .Some("vck_default")
+
+        let xdg = "$home/xdg"
+        std.sys.Fs.make_dir_all("$xdg/opencode")?
+        std.sys.Fs.write_atomic("$xdg/opencode/opencode.json", "{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"vck_xdg\"}}}}")?
+        assert opencode_vercel_key(home, .Some(xdg)) == .Some("vck_xdg")
+    }
+}
