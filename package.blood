@@ -2,7 +2,7 @@
 /// each AI subscription is used, and whether the pace holds until the reset.
 Package {
     name: "pacemark"
-    version: "0.1.6"
+    version: "0.1.7"
     entry: "pacemark.main"
     toolchain: "0.0.25"
     deps: [
