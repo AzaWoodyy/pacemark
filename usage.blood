@@ -246,3 +246,92 @@ priv fn codex_resets(result: std.json.Cursor) -> Vec<Reset> fails { std.json.Bad
     }
     [Reset { kind: .Full, left, expires_at, seen_at: 0 }]
 }
+
+// --- Vercel ---
+
+/// Reads the body and trailing HTTP status line printed by `curl -w "\n%{http_code}"` for
+/// `GET https://ai-gateway.vercel.sh/v1/credits`.
+pub fn read_vercel_http(out: str) -> Reading {
+    let trimmed = if out.ends_with("\n") { out[0..out.len() - 1] } else { out }
+    let at = try { std.text.rfind(trimmed, "\n")? } catch { NotFound => return .Failed }
+    let code = try { std.num.parse_i64(trimmed[at + 1..trimmed.len()].trim())? } catch { std.Malformed { .. } => return .Failed, std.Overflow { .. } => return .Failed }
+    if code == 401 || code == 403 { return .Absent }
+    if code != 200 { return .Failed }
+    read_vercel(trimmed[0..at])
+}
+
+/// Reads `GET https://ai-gateway.vercel.sh/v1/credits`.
+///
+/// The 5-hour window cap is 20% of the monthly grant on Token Pass ($5/month), which gives the
+/// monthly total even on a prorated cycle; Token Pass Plus ($20/month) has no 5-hour window.
+pub fn read_vercel(body: str) -> Reading {
+    let limits: Vec<Limit> = []
+    let absent = false
+    try { absent = vercel_limits(body, mut limits)? } catch { std.json.Bad { .. } => return .Failed }
+    if absent { return .Absent }
+    from_limits(move limits)
+}
+
+priv fn vercel_limits(body: str, mut limits: Vec<Limit>) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    if c.kind()? != .Object { return false }
+    let .Some(tp) = c.opt_field("token_pass")? else {
+        // Explicit `token_pass: null` or a credits balance without it means no active Token Pass.
+        return c.get_field("token_pass")?.is_some() || c.opt_field("balance")?.is_some()
+    }
+    if tp.kind()? != .Object { return false }
+    let win_limit = 0.0
+    if tp.opt_field("window")? is .Some(w) {
+        if w.kind()? == .Object {
+            if decimal_field(w, "limit")? is .Some(lim) && lim > 0.0 {
+                win_limit = lim
+                let used = (decimal_field(w, "used")? ?? 0.0) / lim * 100.0
+                limits.push(Limit { label: "Session", used, resets_at: moment(w, "resets_at")?, window: 5 * HOUR })
+            }
+        }
+    }
+    if decimal_field(tp, "remaining")? is .Some(remaining) {
+        let granted = match decimal_field(tp, "granted")? {
+            .Some(g) => if g > 0.0 { g } else { 0.0 }
+            .None => if win_limit > 0.0 { win_limit * 5.0 } else { 20.0 }
+        }
+        if granted > 0.0 {
+            let used = (granted - remaining) / granted * 100.0
+            limits.push(Limit { label: "Month", used, resets_at: moment(tp, "resets_at")?, window: 30 * DAY })
+        }
+    }
+    false
+}
+
+/// Parses a JSON number or numeric string field, rejecting non-finite values.
+priv fn decimal_field(c: std.json.Cursor, key: str) -> Option<f64> fails { std.json.Bad } {
+    let .Some(v) = c.opt_field(key)? else { return .None }
+    let n = match v.kind()? {
+        .Number => v.as_f64()?
+        .Str => {
+            let text = v.as_str()?
+            try { std.num.parse_f64(text.trim())? } catch { std.Malformed { .. } => return .None }
+        }
+        _ => return .None
+    }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+/// Validates an AI Gateway key for safe use in a `curl -K -` header line, skipping placeholders.
+pub fn valid_key(raw: str) -> Option<str> {
+    let key = raw.trim()
+    if key.is_empty() || key.starts_with("{") { return .None }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b <= 32 || b >= 127 || b == 34 || b == 92 { return .None }
+    }
+    .Some(key.clone())
+}
+
+/// Reads `provider.vercel.options.apiKey` from OpenCode's `opencode.json`.
+pub fn read_opencode_key(text: str) -> Option<str> {
+    try {
+        let k = std.json.Cursor.new(text).field("provider")?.field("vercel")?.field("options")?.field("apiKey")?.as_str()?
+        valid_key(k)
+    } catch { std.json.Bad { .. } => .None }
+}
