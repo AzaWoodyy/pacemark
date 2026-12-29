@@ -18,7 +18,7 @@ pub fn sample(now: i64, lang: pacemark.Lang) -> pacemark.State {
     pacemark.settle(mut s.providers[2], .Absent, now)
     pacemark.settle(mut s.providers[3], .Limits { limits: [
         pacemark.Limit { label: "Session", used: 22.0, resets_at: now + 3 * pacemark.HOUR + 15 * pacemark.MINUTE, window: 5 * pacemark.HOUR },
-        pacemark.Limit { label: "Month", used: 14.0, resets_at: now + 24 * pacemark.DAY, window: 30 * pacemark.DAY },
+        pacemark.Limit { label: "Month", used: 14.0, resets_at: now + 24 * pacemark.DAY, window: 31 * pacemark.DAY },
     ] }, now)
     s
 }

@@ -301,9 +301,21 @@ priv fn vercel_limits(body: str, mut limits: Vec<Limit>) -> bool fails { std.jso
     }
     if granted > 0.0 {
         let used = (granted - remaining) / granted * 100.0
-        limits.push(Limit { label: "Month", used, resets_at: moment(tp, "resets_at")?, window: 30 * DAY })
+        let resets_at = moment(tp, "resets_at")?
+        limits.push(Limit { label: "Month", used, resets_at, window: month_before(resets_at) })
     }
     false
+}
+
+/// Seconds in the monthly cycle that ends at `end`: from the same day of the month before, or from
+/// that month's last day when it is shorter.
+priv fn month_before(end: i64) -> i64 {
+    let day = day_of_month(end)
+    std.num.max(day_of_month(end - day * DAY), day) * DAY
+}
+
+priv fn day_of_month(at: i64) -> i64 {
+    std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, 0).date.day.to_i64()
 }
 
 /// Parses a JSON number or numeric string field, rejecting non-finite values.
