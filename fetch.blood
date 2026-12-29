@@ -1,21 +1,23 @@
-/// Asks each provider's own command-line tool for its limits. No token is read here: the tools use
-/// their own login, and these calls cost no quota.
+/// Reads each provider's limits, costing no quota. Claude, Antigravity and Codex use their own
+/// command-line tool; Vercel queries `ai-gateway.vercel.sh/v1/credits` with an AI Gateway API key.
 namespace pacemark
 
 @derive(std.Eq, Copy)
-pub enum Service { Claude, Antigravity, Codex }
+pub enum Service { Claude, Antigravity, Codex, Vercel }
 
-pub const SERVICES: [Service; 3] = [.Claude, .Antigravity, .Codex]
+pub const SERVICES: [Service; 4] = [.Claude, .Antigravity, .Codex, .Vercel]
 
 pub fn Service.key(s: Service) -> str {
-    match s { .Claude => "claude", .Antigravity => "antigravity", .Codex => "codex" }
+    match s { .Claude => "claude", .Antigravity => "antigravity", .Codex => "codex", .Vercel => "vercel" }
 }
 
 pub fn Service.title(s: Service) -> str {
-    match s { .Claude => "Claude", .Antigravity => "Antigravity", .Codex => "Codex" }
+    match s { .Claude => "Claude", .Antigravity => "Antigravity", .Codex => "Codex", .Vercel => "Vercel" }
 }
 
 priv const BUDGET_NS: u64 = 30_000_000_000
+priv const KEYCHAIN_NS: u64 = 5_000_000_000
+priv const VERCEL_CREDITS: str = "https://ai-gateway.vercel.sh/v1/credits"
 /// More than `codex` ever prints before its answer.
 priv const MAX_OUTPUT: u64 = 1_048_576
 
@@ -26,7 +28,7 @@ priv const NO_SESSIONS: str = "(version 1)(allow default)(deny file-read* (regex
 
 /// The provider's own tool, ready for its arguments; nothing when it is not installed.
 priv fn tool(s: Service, home: str) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
-    let name = match s { .Claude => "claude", .Antigravity => "agy", .Codex => "codex" }
+    let name = match s { .Claude => "claude", .Antigravity => "agy", .Codex => "codex", .Vercel => return .None }
     // Opened from the Finder, an app gets a PATH without the places these tools live in.
     let dirs: Vec<str> = ["$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     let .Some(program) = locate(dirs, name) else { return .None }
@@ -67,6 +69,7 @@ priv fn remember(s: Service, mut limits: Vec<Limit>) needs { std.sys.Env, std.sy
 
 priv fn ask(s: Service, mark: str) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/"
+    if s == .Vercel { return ask_vercel(home) }
     let .Some(cmd) = tool(s, home) else { return .Absent }
     match s {
         .Claude => {
@@ -106,6 +109,7 @@ priv fn ask(s: Service, mark: str) -> Reading needs { std.sys.Process, std.sys.E
             let answer = try { ask_codex(move cmd, "\"method\":\"account/rateLimits/read\"")? } catch { std.sys.IoError { .. } => return .Failed }
             read_codex(answer)
         }
+        .Vercel => .Absent
     }
 }
 
@@ -166,4 +170,66 @@ priv fn ask_codex(move cmd: std.sys.Command, request: str) -> str needs { std.sy
         if text.contains("\"id\":2") && text.ends_with("\n") { return text }
     }
     ""
+}
+
+/// Fetches Token Pass limits from Vercel AI Gateway using a key from Keychain, OpenCode, or the
+/// environment. Passes the Authorization header over stdin so the key never appears in `argv`.
+priv fn ask_vercel(home: str) -> Reading needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let .Some(key) = vercel_key(home) else { return .Absent }
+    let answer = try { curl_vercel(key)? } catch { std.sys.IoError { .. } => return .Failed }
+    read_vercel_http(answer)
+}
+
+priv fn vercel_key(home: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if keychain_vercel_key() is .Some(k) { return .Some(k) }
+    if opencode_vercel_key(home, std.sys.Env.var("XDG_CONFIG_HOME")) is .Some(k) { return .Some(k) }
+    if std.sys.Env.var("AI_GATEWAY_API_KEY") is .Some(k) { return valid_key(k) }
+    .None
+}
+
+/// Reads the key stored by `vercel token-pass` / `vercel ai-gateway setup` in the macOS Keychain.
+priv fn keychain_vercel_key() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/security")
+    cmd.cwd = "/"
+    cmd.timeout_ns = KEYCHAIN_NS
+    for a in ["find-generic-password", "-s", "Vercel AI Gateway", "-a", "vercel-ai-gateway", "-w"] {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    match out.status {
+        .Code { code: 0 } => valid_key(out.stdout)
+        _ => .None
+    }
+}
+
+pub fn opencode_vercel_key(home: str, xdg: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let base = match xdg {
+        .Some(dir) => if dir.starts_with("/") { dir } else { "$home/.config" }
+        .None => "$home/.config"
+    }
+    let text = try { std.sys.Fs.read_text("$base/opencode/opencode.json")? } catch { _ => return .None }
+    read_opencode_key(text)
+}
+
+priv fn curl_vercel(key: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.cwd = "/"
+    cmd.timeout_ns = BUDGET_NS
+    for a in ["-sS", "--max-time", "25", "-w", "\n%{http_code}", "-K", "-", VERCEL_CREDITS] {
+        std.sys.arg(mut cmd, a)
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    defer child.abort()
+    child.write_all("header = \"Authorization: Bearer $key\"\n")?
+    child.close_stdin()
+    let seen = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + BUDGET_NS
+    while seen.len() < MAX_OUTPUT {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        if child.read_stdout_within(mut seen, deadline - now)? == 0 { break }
+    }
+    try { seen.to_str()? } catch { std.Malformed { .. } => "" }
 }

@@ -8,5 +8,5 @@ pub fn Lang.say(l: Lang, en: str, fr: str) -> str { if l == .Fr { fr.clone() } e
 
 /// A limit's label in `l`. Readings carry the English one, and model names stay as they are.
 pub fn Lang.label(l: Lang, label: str) -> str {
-    if l == .Fr { label.replace("Week", "Semaine").replace("week", "semaine") } else { label.clone() }
+    if l == .Fr { label.replace("Week", "Semaine").replace("week", "semaine").replace("Month", "Mois").replace("month", "mois") } else { label.clone() }
 }

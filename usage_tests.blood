@@ -178,3 +178,57 @@ test "a month Claude does not write is no date" {
     assert claude_date("anF 10 at 6am", NOW, PARIS) == .None
     assert claude_date("December 26 at 6am", NOW, PARIS) == claude_date("Dec 26 at 6am", NOW, PARIS)
 }
+
+test "vercel reads the 5-hour window and monthly allowance" {
+    let ls = limits_of(read_vercel_http("""
+        {"balance":"95.50","token_pass":{"remaining":"3.75","resets_at":"2027-01-29T00:00:00.000Z","window":{"limit":"1.00","used":"0.25","started_at":"2026-12-29T11:42:41.000Z","resets_at":"2026-12-29T16:42:41.000Z"}},"total_used":"4.50"}
+        200
+        """))
+    assert ls.len() == 2
+    assert ls[0] == Limit { label: "Session", used: 25.0, resets_at: 1_798_562_561, window: 5 * HOUR }
+    assert ls[1] == Limit { label: "Month", used: 25.0, resets_at: 1_801_180_800, window: 30 * DAY }
+}
+
+test "vercel handles an idle 5-hour window, Token Pass Plus, and numeric fields" {
+    let idle = limits_of(read_vercel("""
+        {"balance":"5","token_pass":{"remaining":5,"resets_at":"2027-01-29T00:00:00.000Z","window":{"limit":1,"used":0,"started_at":null,"resets_at":null}},"total_used":"0"}
+        """))
+    assert idle.len() == 2
+    assert idle[0] == Limit { label: "Session", used: 0.0, resets_at: 0, window: 5 * HOUR }
+    assert idle[1].label == "Month"
+    assert idle[1].used == 0.0
+
+    let plus = limits_of(read_vercel("""
+        {"balance":"0","token_pass":{"remaining":"15.00","resets_at":"2027-01-29T00:00:00.000Z","window":null},"total_used":"0"}
+        """))
+    assert plus.len() == 1
+    assert plus[0].label == "Month"
+    assert plus[0].used == 25.0
+
+    let explicit = limits_of(read_vercel("""
+        {"balance":"0","token_pass":{"granted":"10.00","remaining":"7.50","resets_at":"2027-01-29T00:00:00.000Z","window":null}}
+        """))
+    assert explicit.len() == 1
+    assert explicit[0].used == 25.0
+}
+
+test "vercel treats missing pass or bad key as absent, and outages as failed" {
+    assert read_vercel("{\"balance\":\"5.00\",\"token_pass\":null,\"total_used\":\"0\"}") == .Absent
+    assert read_vercel("{\"balance\":\"5.00\",\"total_used\":\"0\"}") == .Absent
+    assert read_vercel("{\"token_pass\":{\"remaining\":null,\"resets_at\":null,\"window\":null}}") == .Failed
+    assert read_vercel("{\"token_pass\":{\"remaining\":null,\"resets_at\":\"2027-01-29T00:00:00.000Z\",\"window\":{\"limit\":\"1.00\",\"used\":\"0.25\",\"resets_at\":\"2026-12-29T16:42:41.000Z\"}}}") == .Failed
+    assert read_vercel("{}") == .Failed
+    assert read_vercel("") == .Failed
+    assert read_vercel_http("{\"error\":{\"type\":\"authentication_error\"}}\n401") == .Absent
+    assert read_vercel_http("{\"error\":{\"type\":\"forbidden\"}}\n403") == .Absent
+    assert read_vercel_http("\n000") == .Failed
+    assert read_vercel_http("{\"error\":\"down\"}\n503") == .Failed
+}
+
+test "opencode key extraction validates the key and skips templates" {
+    assert read_opencode_key("{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"vck_abc123\"}}}}") == .Some("vck_abc123")
+    assert read_opencode_key("{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"{env:AI_GATEWAY_API_KEY}\"}}}}") == .None
+    assert read_opencode_key("{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"bad\\\"key\"}}}}") == .None
+    assert read_opencode_key("{\"provider\":{\"vercel\":{\"options\":{\"apiKey\":\"bad\\\\key\"}}}}") == .None
+    assert read_opencode_key("{\"provider\":{\"vercel\":{}}}") == .None
+}
