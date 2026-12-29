@@ -93,3 +93,14 @@ test "a limit emptied without an end keeps the one it had" {
     assert ls[0].since == 900_000 && ls[0].resets_at == week(0.0).resets_at
     assert note(.Fr, pace(ls[0], 1_000_000)) == "Pas entamée"
 }
+
+test "use the provider takes back is not a pace" {
+    // Antigravity, 28 December: 11.67% became 2.56% between two readings, with nothing running.
+    let end = 1_798_752_790
+    let seen = 1_798_494_384
+    let read = seen + 15 * MINUTE
+    let ls: Vec<Limit> = [Limit { label: "Week", used: 2.5621, resets_at: end, window: 7 * DAY }]
+    mark_restarts(mut ls, Seen { at: seen, limits: [Limit { used: 11.6681, ..ls[0].clone() }] }, read)
+    assert pace(ls[0], seen + 46 * MINUTE).dry_in.is_none()
+    assert note(.Fr, pace(ls[0], seen + 12 * HOUR)) == "Finira vers 3 %"
+}
