@@ -7,8 +7,9 @@ of your AI subscriptions: how much is used, and whether the pace holds until the
 
 ![The open notch](docs/open.png)
 
-- **Claude** (session, week, Fable), **Antigravity** (session, week) and **Codex**. A provider that
-  is missing or signed out is not shown.
+- **Claude** (session, week, Fable), **Antigravity** (session, week), **Codex** and **Vercel**
+  (Token Pass 5-hour session and monthly allowance). A provider that is missing or signed out is not
+  shown.
 - The bar is what you used. The tick is where an even pace would be right now. White is fine, orange
   runs dry before the reset, red runs dry well before it.
 - Unused limit resets are shown with their deadline, orange in the last day, and can be used from the
@@ -18,10 +19,15 @@ of your AI subscriptions: how much is used, and whether the pace holds until the
 
 ## Install
 
-Needs an Apple silicon Mac on macOS 15 or later, and the tools of the providers you use, signed in:
-`claude`, `agy`, `codex`. They are looked up in `~/.local/bin`, `/opt/homebrew/bin` and
-`/usr/local/bin`. One installed elsewhere (nvm, bun, volta) stays hidden until you link it:
-`ln -s "$(which claude)" ~/.local/bin/`.
+Needs an Apple silicon Mac on macOS 15 or later, and the tools or keys of the providers you use:
+`claude`, `agy`, `codex` (signed in), or a Vercel AI Gateway key for Token Pass. CLI tools are
+looked up in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. One installed elsewhere
+(nvm, bun, volta) stays hidden until you link it: `ln -s "$(which claude)" ~/.local/bin/`.
+
+For Vercel Token Pass, Pacemark looks for an AI Gateway API key in the macOS Keychain
+(`Vercel AI Gateway` / `vercel-ai-gateway`, written by `vercel token-pass`), then in
+`~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), then in
+`AI_GATEWAY_API_KEY`.
 
 ```sh
 curl -fL https://github.com/AzaWoodyy/pacemark/releases/latest/download/Pacemark.zip -o /tmp/Pacemark.zip
@@ -42,13 +48,18 @@ To build it yourself, with the Xcode Command Line Tools and [Blood](https://gith
 
 ## Privacy
 
-Pacemark sends nothing anywhere by itself, reads no token, and spends no quota.
+Pacemark spends no quota.
 
 - The last reading of each provider stays in `~/Library/Application Support/Pacemark`. When a limit
   falls before its end, its pace counts only what is used after the fall.
-- Limits come from each provider's own command-line tool, which uses its own login. Pacemark asks when
-  you open it and every 5 minutes, less often while the numbers do not move (15 minutes) or the provider
-  is absent (1 hour), and not at all while the screen sleeps, is locked
+- For Claude, Antigravity and Codex, Pacemark reads no token and sends nothing by itself: limits
+  come from each provider's own command-line tool, which uses its own login.
+- For Vercel Token Pass, when an AI Gateway API key is found (Keychain, OpenCode config, or
+  `AI_GATEWAY_API_KEY`), Pacemark calls `GET https://ai-gateway.vercel.sh/v1/credits` with `curl`,
+  passing the `Authorization` header over stdin so the key never appears in process arguments.
+  Without a key, no request is sent and Vercel stays hidden.
+- Pacemark asks when you open it and every 5 minutes, less often while the numbers do not move
+  (15 minutes) or the provider is absent (1 hour), and not at all while the screen sleeps, is locked
   or plays a video in full screen.
 - Claude's unused resets come from the HTTP cache of Claude Desktop, which holds the answer behind its
   own Settings > Usage page. Only that entry is read, for the account in `~/.claude.json`; the others
@@ -86,4 +97,4 @@ blood build pacemark.shots.main -o build/shots && build/shots DIR   # the animat
 Motion and Claude Desktop cache reading after [CodeNotch](https://github.com/vinzdg/codenotch), provider marks and pace formula after
 [CodexBar](https://github.com/steipete/CodexBar). See `LICENSES.md`.
 
-MIT. Not affiliated with Anthropic, Google or OpenAI; their marks belong to them.
+MIT. Not affiliated with Anthropic, Google, OpenAI or Vercel; their marks belong to them.
